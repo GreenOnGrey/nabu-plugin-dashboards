@@ -1,0 +1,11 @@
+{
+  "dashboards": {
+    "title": "Paneles",
+    "empty": "Pronto aparecerán aquí paneles que podrás crear con el agente",
+    "adminEmpty": "El plugin está instalado. Los ajustes de paneles llegarán en versiones futuras",
+    "healthLabel": "Estado del servicio",
+    "healthLoading": "comprobando…",
+    "healthOk": "funciona",
+    "healthError": "error"
+  }
+}

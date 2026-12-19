@@ -1,0 +1,11 @@
+{
+  "dashboards": {
+    "title": "仪表盘",
+    "empty": "这里很快会出现可以用智能体创建的仪表盘",
+    "adminEmpty": "插件已安装。仪表盘设置将在后续版本中提供",
+    "healthLabel": "服务状态",
+    "healthLoading": "检查中…",
+    "healthOk": "运行中",
+    "healthError": "错误"
+  }
+}
