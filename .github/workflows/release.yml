@@ -1,11 +1,12 @@
-# Release of nabu-plugin-dashboards (FTR.NAB.PLG-0001 R11, FTR.NAB.DSH-0001 R6).
+# Release of nabu-plugin-dashboards (FTR.NAB.PLG-0001 R11):
+# tag vX.Y.Z builds and pushes the image, rolls it out to the stand and opens a version PR in installer.
 name: release
 on:
   push:
     tags: ["v*.*.*"]
 permissions: { contents: read }
 jobs:
-  release:
+  build:
     runs-on: ubuntu-24.04
     permissions: { contents: read, packages: write, id-token: write, attestations: write }
     steps:
@@ -24,10 +25,12 @@ jobs:
           provenance: mode=max
           tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
           build-args: VERSION=${{ steps.meta.outputs.tag }}
-      - name: Deploy to the stand
-        uses: GreenOnGrey/nabu/.github/workflows/deploy-component.yml@v0.1.7
-        with:
-          component: nabu-plugin-dashboards
-          tag: ${{ steps.meta.outputs.tag }}
-          verify_signature: false
-        secrets: inherit
+  deploy:
+    needs: build
+    permissions: { contents: read, packages: read, id-token: write }
+    uses: GreenOnGrey/nabu/.github/workflows/deploy-component.yml@v0.1.7
+    with:
+      component: nabu-plugin-dashboards
+      tag: ${{ github.ref_name }}
+      verify_signature: false
+    secrets: inherit
