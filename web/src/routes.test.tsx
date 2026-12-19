@@ -4,20 +4,8 @@ import { I18nextProvider } from "react-i18next";
 import { describe, expect, it } from "vitest";
 import Routes, { type PluginHostContext } from "./routes";
 
-const ru = {
-  dashboards: {
-    title: "Дашборды",
-    empty: "Скоро здесь появятся дашборды, которые можно будет собрать с помощью агента",
-    adminEmpty: "Плагин установлен. Настройки дашбордов появятся в следующих версиях",
-    healthLabel: "Статус сервиса",
-    healthLoading: "проверка…",
-    healthOk: "работает",
-    healthError: "ошибка",
-  },
-};
-
 const i18n = createInstance();
-void i18n.init({ lng: "ru", resources: { ru: { translation: ru } }, interpolation: { escapeValue: false } });
+void i18n.init({ lng: "ru", resources: {}, interpolation: { escapeValue: false } });
 
 function ctx(admin: boolean): PluginHostContext {
   return {

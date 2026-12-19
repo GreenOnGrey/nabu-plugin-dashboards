@@ -1,0 +1,11 @@
+{
+  "dashboards": {
+    "title": "Dashboards",
+    "empty": "Dashboards built with the agent will appear here soon",
+    "adminEmpty": "The plugin is installed. Dashboard settings will appear in future versions",
+    "healthLabel": "Service status",
+    "healthLoading": "checking…",
+    "healthOk": "running",
+    "healthError": "error"
+  }
+}

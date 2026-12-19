@@ -1,0 +1,11 @@
+{
+  "dashboards": {
+    "title": "Dashboards",
+    "empty": "Hier erscheinen bald Dashboards, die mit dem Agenten erstellt werden können",
+    "adminEmpty": "Das Plugin ist installiert. Dashboard-Einstellungen folgen in späteren Versionen",
+    "healthLabel": "Dienststatus",
+    "healthLoading": "wird geprüft…",
+    "healthOk": "läuft",
+    "healthError": "Fehler"
+  }
+}
