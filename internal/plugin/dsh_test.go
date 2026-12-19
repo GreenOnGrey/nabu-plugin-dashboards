@@ -1,0 +1,353 @@
+package plugin
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type testEnv struct {
+	t      *testing.T
+	pool   *pgxpool.Pool
+	cfg    Config
+	server *httptest.Server
+	key    ed25519.PrivateKey
+	kid    string
+}
+
+func testEnvWith(t *testing.T, mutate func(*Config)) *testEnv {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	if err := Migrate(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `TRUNCATE TABLE dashboard_job_runs, dashboard_user_state, dashboard_events`); err != nil {
+		t.Fatalf("reset db: %v", err)
+	}
+
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid := "test-key"
+	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{
+			"kty": "OKP", "crv": "Ed25519", "kid": kid,
+			"x": base64.RawURLEncoding.EncodeToString(pub),
+		}}})
+	}))
+	t.Cleanup(jwks.Close)
+	cfg := Config{DatabaseURL: dsn, JWKSURL: jwks.URL, Version: "v0.2.0", WebDir: t.TempDir()}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	env := &testEnv{t: t, pool: pool, cfg: cfg, key: priv, kid: kid}
+	env.start()
+	return env
+}
+
+func (e *testEnv) start() {
+	e.t.Helper()
+	if e.server != nil {
+		e.server.Close()
+	}
+	e.server = httptest.NewServer(NewServer(e.cfg, e.pool).Handler())
+	e.t.Cleanup(e.server.Close)
+}
+
+func (e *testEnv) sign(claims CoreClaims) string {
+	e.t.Helper()
+	header, _ := json.Marshal(map[string]any{"alg": "EdDSA", "kid": e.kid, "typ": "JWT"})
+	raw, _ := json.Marshal(claims)
+	h := base64.RawURLEncoding.EncodeToString(header)
+	p := base64.RawURLEncoding.EncodeToString(raw)
+	sig := ed25519.Sign(e.key, []byte(h+"."+p))
+	return h + "." + p + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func (e *testEnv) token(uid uuid.UUID, scope string, aud string) string {
+	if aud == "" {
+		aud = "nabu:plugin:dashboards"
+	}
+	if scope == "" {
+		scope = "user"
+	}
+	sub := scope + ":" + uid.String()
+	return e.sign(CoreClaims{Sub: sub, Aud: aud, Uid: uid.String(), Exp: time.Now().Add(time.Hour).Unix(), Scope: []string{scope, "plugin:dashboards"}})
+}
+
+func (e *testEnv) request(method, path, token string, body any) (int, []byte) {
+	e.t.Helper()
+	var rdr io.Reader
+	if body != nil {
+		switch v := body.(type) {
+		case string:
+			rdr = strings.NewReader(v)
+		case []byte:
+			rdr = bytes.NewReader(v)
+		default:
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+	}
+	req, err := http.NewRequest(method, e.server.URL+path, rdr)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
+
+func (e *testEnv) json(method, path, token string, body any) (int, map[string]any) {
+	e.t.Helper()
+	status, raw := e.request(method, path, token, body)
+	var out map[string]any
+	if len(bytes.TrimSpace(raw)) > 0 {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return status, out
+}
+
+// DSH-01: health answers JSON and the manifest is served without a token.
+func TestHealthAndManifest(t *testing.T) {
+	env := testEnvWith(t, nil)
+	status, raw := env.request(http.MethodGet, "/healthz", "", nil)
+	if status != http.StatusOK || strings.TrimSpace(string(raw)) != `{"status":"ok"}` {
+		t.Fatalf("health: %d %s", status, raw)
+	}
+	status, m := env.json(http.MethodGet, "/plugin/manifest", "", nil)
+	if status != http.StatusOK || m["id"] != "dashboards" {
+		t.Fatalf("manifest: %d %+v", status, m)
+	}
+}
+
+// DSH-01, DSH-05: MCP works only with a core-signed token and has no tools.
+func TestMCPEmptyAndGateways(t *testing.T) {
+	env := testEnvWith(t, nil)
+	uid := uuid.New()
+	tok := env.token(uid, "user", "")
+
+	if status, _ := env.request(http.MethodPost, "/mcp", "", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}); status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated mcp status %d", status)
+	}
+	if status, _ := env.request(http.MethodPost, "/mcp", env.token(uid, "user", "nabu:plugin:other"), map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}); status != http.StatusUnauthorized {
+		t.Fatalf("wrong audience mcp status %d", status)
+	}
+	status, out := env.json(http.MethodPost, "/mcp", tok, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": map[string]any{}})
+	if status != http.StatusOK {
+		t.Fatalf("mcp status %d", status)
+	}
+	tools := out["result"].(map[string]any)["tools"].([]any)
+	if len(tools) != 0 {
+		t.Fatalf("expected no tools, got %+v", tools)
+	}
+	status, out = env.json(http.MethodPost, "/mcp", tok, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": map[string]any{}})
+	if status != http.StatusOK || out["result"].(map[string]any)["serverInfo"].(map[string]any)["name"] != "nabu-plugin-dashboards" {
+		t.Fatalf("initialize: %d %+v", status, out)
+	}
+	status, out = env.json(http.MethodPost, "/mcp", tok, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "nope"}})
+	if status != http.StatusOK || out["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("tools/call: %d %+v", status, out)
+	}
+}
+
+// DSH-06: the gateway state requires a signed plugin token; access itself is
+// enforced by the core gateway.
+func TestStateGateway(t *testing.T) {
+	env := testEnvWith(t, nil)
+	uid := uuid.New()
+	if status, _ := env.request(http.MethodGet, "/state", "", nil); status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated state status %d", status)
+	}
+	status, out := env.json(http.MethodGet, "/state", env.token(uid, "user", ""), nil)
+	if status != http.StatusOK || out["available"] != true {
+		t.Fatalf("state: %d %+v", status, out)
+	}
+	status, out = env.json(http.MethodGet, "/state", env.token(uid, "admin", ""), nil)
+	if status != http.StatusOK || out["available"] != true {
+		t.Fatalf("admin state: %d %+v", status, out)
+	}
+}
+
+// DSH-07, DSH-08: dashboards.refresh validates the lease and kind, records one
+// run per runId and returns ok; a retry with the same runId is idempotent.
+func TestRefreshJob(t *testing.T) {
+	env := testEnvWith(t, nil)
+	uid := uuid.New()
+	tok := env.token(uuid.Nil, "internal", "")
+	jobID := uuid.New()
+	runID := uuid.New()
+	lease := time.Now().Add(time.Minute).UTC()
+	body := map[string]any{
+		"jobId": jobID, "runId": runID, "kind": "dashboards.refresh",
+		"payload": map[string]any{}, "userId": uid, "leaseUntil": lease,
+	}
+	status, out := env.json(http.MethodPost, "/internal/v1/jobs/dashboards.refresh", tok, body)
+	if status != http.StatusOK || out["result"] != "ok" {
+		t.Fatalf("refresh: %d %+v", status, out)
+	}
+	// Retry with the same runId does not add a second row.
+	status, out = env.json(http.MethodPost, "/internal/v1/jobs/dashboards.refresh", tok, body)
+	if status != http.StatusOK || out["result"] != "ok" {
+		t.Fatalf("retry refresh: %d %+v", status, out)
+	}
+	var count int
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM dashboard_job_runs WHERE run_id=$1 AND user_id=$2`, runID, uid).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("job run rows: %d %v", count, err)
+	}
+	if status, _ := env.request(http.MethodPost, "/internal/v1/jobs/unknown", tok, body); status != http.StatusNotFound {
+		t.Fatalf("unknown kind status %d", status)
+	}
+	expired := time.Now().Add(-time.Minute).UTC()
+	bad := map[string]any{"jobId": jobID, "runId": uuid.New(), "kind": "dashboards.refresh", "leaseUntil": expired}
+	if status, _ := env.request(http.MethodPost, "/internal/v1/jobs/dashboards.refresh", tok, bad); status != http.StatusConflict {
+		t.Fatalf("expired lease status %d", status)
+	}
+	noLease := map[string]any{"jobId": jobID, "runId": uuid.New(), "kind": "dashboards.refresh"}
+	if status, _ := env.request(http.MethodPost, "/internal/v1/jobs/dashboards.refresh", tok, noLease); status != http.StatusUnprocessableEntity {
+		t.Fatalf("missing lease status %d", status)
+	}
+	status, raw := env.request(http.MethodGet, "/metrics", "", nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `nabu_plugin_dashboards_jobs_total{result="ok"} 1`) ||
+		!strings.Contains(string(raw), `nabu_plugin_dashboards_jobs_total{result="error"}`) {
+		t.Fatalf("metrics: %d %s", status, raw)
+	}
+}
+
+// DSH-02: disabling or restarting the plugin keeps its data; the schema and
+// rows survive a new server instance and an idempotent migration run.
+func TestDataSurvivesRestartAndDisable(t *testing.T) {
+	env := testEnvWith(t, nil)
+	uid := uuid.New()
+	tok := env.token(uuid.Nil, "internal", "")
+	runID := uuid.New()
+	body := map[string]any{"jobId": uuid.New(), "runId": runID, "kind": "dashboards.refresh",
+		"userId": uid, "leaseUntil": time.Now().Add(time.Minute).UTC()}
+	if status, _ := env.request(http.MethodPost, "/internal/v1/jobs/dashboards.refresh", tok, body); status != http.StatusOK {
+		t.Fatalf("refresh status %d", status)
+	}
+	// A restart serves the same database; migrate is idempotent.
+	if err := Migrate(context.Background(), env.cfg.DatabaseURL); err != nil && env.cfg.DatabaseURL != "" {
+		t.Fatalf("second migrate: %v", err)
+	}
+	env.start()
+	var meta int
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM dashboard_meta`).Scan(&meta); err != nil || meta != 1 {
+		t.Fatalf("dashboard_meta rows: %d %v", meta, err)
+	}
+	var jobs int
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM dashboard_job_runs WHERE run_id=$1`, runID).Scan(&jobs); err != nil || jobs != 1 {
+		t.Fatalf("job rows after restart: %d %v", jobs, err)
+	}
+	// A disabled plugin is paused by core; the plugin itself does not delete
+	// anything when it is unreachable or restarted.
+	if status, _ := env.request(http.MethodPost, "/internal/v1/jobs/dashboards.refresh",
+		env.token(uuid.Nil, "internal", ""), map[string]any{"jobId": uuid.New(), "runId": uuid.New(),
+			"kind": "dashboards.refresh", "leaseUntil": time.Now().Add(time.Minute).UTC()}); status != http.StatusOK {
+		t.Fatalf("refresh after restart status %d", status)
+	}
+}
+
+// DSH-09: archive and restore keep the user's records; user.purged deletes
+// them; repeated events are idempotent and unknown events are rejected.
+func TestLifecycleEvents(t *testing.T) {
+	env := testEnvWith(t, nil)
+	uid := uuid.New()
+	internal := env.token(uuid.Nil, "internal", "")
+	runID := uuid.New()
+	if status, _ := env.request(http.MethodPost, "/internal/v1/jobs/dashboards.refresh", internal, map[string]any{
+		"jobId": uuid.New(), "runId": runID, "kind": "dashboards.refresh",
+		"userId": uid, "leaseUntil": time.Now().Add(time.Minute).UTC(),
+	}); status != http.StatusOK {
+		t.Fatalf("refresh status %d", status)
+	}
+	event := func(id, typ string) (int, map[string]any) {
+		return env.json(http.MethodPost, "/internal/v1/events", internal, map[string]any{
+			"eventId": id, "type": typ, "userId": uid, "at": time.Now().UTC(),
+		})
+	}
+	if status, out := event("e-archive", "user.archived"); status != http.StatusOK || out["ok"] != true {
+		t.Fatalf("archive: %d %+v", status, out)
+	}
+	// Duplicate archive event is a no-op success.
+	if status, _ := event("e-archive", "user.archived"); status != http.StatusOK {
+		t.Fatalf("duplicate archive status %d", status)
+	}
+	var archived bool
+	if err := env.pool.QueryRow(context.Background(), `SELECT archived_at IS NOT NULL FROM dashboard_user_state WHERE user_id=$1`, uid).Scan(&archived); err != nil || !archived {
+		t.Fatalf("archived state: %v %v", archived, err)
+	}
+	var jobs int
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM dashboard_job_runs WHERE user_id=$1`, uid).Scan(&jobs); err != nil || jobs != 1 {
+		t.Fatalf("data kept on archive: %d %v", jobs, err)
+	}
+	if status, _ := event("e-restore", "user.restored"); status != http.StatusOK {
+		t.Fatalf("restore status %d", status)
+	}
+	if err := env.pool.QueryRow(context.Background(), `SELECT archived_at IS NULL FROM dashboard_user_state WHERE user_id=$1`, uid).Scan(&archived); err != nil || !archived {
+		t.Fatalf("restored state: %v %v", archived, err)
+	}
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM dashboard_job_runs WHERE user_id=$1`, uid).Scan(&jobs); err != nil || jobs != 1 {
+		t.Fatalf("data kept on restore: %d %v", jobs, err)
+	}
+	// Non-purge lifecycle events are accepted without deleting data.
+	for _, typ := range []string{"access.changed", "plugin.disabled", "plugin.enabled"} {
+		if status, _ := event("e-"+typ, typ); status != http.StatusOK {
+			t.Fatalf("%s status %d", typ, status)
+		}
+	}
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM dashboard_job_runs WHERE user_id=$1`, uid).Scan(&jobs); err != nil || jobs != 1 {
+		t.Fatalf("data kept on non-purge events: %d %v", jobs, err)
+	}
+	if status, _ := event("e-purge", "user.purged"); status != http.StatusOK {
+		t.Fatalf("purge status %d", status)
+	}
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM dashboard_job_runs WHERE user_id=$1`, uid).Scan(&jobs); err != nil || jobs != 0 {
+		t.Fatalf("job data after purge: %d %v", jobs, err)
+	}
+	var states int
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM dashboard_user_state WHERE user_id=$1`, uid).Scan(&states); err != nil || states != 0 {
+		t.Fatalf("state after purge: %d %v", states, err)
+	}
+	if status, _ := event("e-purge", "user.purged"); status != http.StatusOK {
+		t.Fatalf("duplicate purge status %d", status)
+	}
+	if status, _ := event("e-bad", "user.unknown"); status != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown event status %d", status)
+	}
+	if status, _ := env.request(http.MethodPost, "/internal/v1/events", internal, map[string]any{"eventId": "e-x", "type": "user.archived"}); status != http.StatusUnprocessableEntity {
+		t.Fatalf("missing user status %d", status)
+	}
+}

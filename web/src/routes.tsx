@@ -1,4 +1,7 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Empty } from "@green-on-grey/ui-kit";
+import "./styles.css";
 
 export interface PluginHostContext {
   pluginId: string;
@@ -11,9 +14,36 @@ export interface PluginHostContext {
   apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
 }
 
-/** FTR.NAB.DSH-0001: the dashboards stub has only empty states. */
-export default function Routes({ admin }: PluginHostContext) {
-  return <main style={{ padding: 24 }}>
-    <Empty icon="chart" title={admin ? "Dashboards" : "Dashboards"} />
-  </main>;
+type Health = "loading" | "ok" | "error";
+
+function AdminDashboards({ apiFetch }: { apiFetch: PluginHostContext["apiFetch"] }) {
+  const { t } = useTranslation();
+  const [health, setHealth] = useState<Health>("loading");
+  useEffect(() => {
+    let alive = true;
+    apiFetch("/admin/api/v1/plugins/dashboards/state")
+      .then((res) => { if (alive) setHealth(res.ok ? "ok" : "error"); })
+      .catch(() => { if (alive) setHealth("error"); });
+    return () => { alive = false; };
+  }, [apiFetch]);
+  return (
+    <main className="page plugin-dashboards-page">
+      <h1>{t("dashboards.title")}</h1>
+      <Empty icon="chart" title={t("dashboards.title")}>{t("dashboards.adminEmpty")}</Empty>
+      <p className="small muted">
+        {t("dashboards.healthLabel")}: {health === "loading" ? t("dashboards.healthLoading") : health === "ok" ? t("dashboards.healthOk") : t("dashboards.healthError")}
+      </p>
+    </main>
+  );
+}
+
+/** FTR.NAB.DSH-0001: the dashboards stub shows empty states only. */
+export default function Routes({ admin, apiFetch }: PluginHostContext) {
+  const { t } = useTranslation();
+  if (admin) return <AdminDashboards apiFetch={apiFetch} />;
+  return (
+    <main className="page plugin-dashboards-page">
+      <Empty icon="chart" title={t("dashboards.title")}>{t("dashboards.empty")}</Empty>
+    </main>
+  );
 }

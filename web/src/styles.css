@@ -1,0 +1,6 @@
+/* FTR.NAB.DSH-0001: only the dashboards screen wrapper is a class of this plugin. */
+.plugin-dashboards-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
