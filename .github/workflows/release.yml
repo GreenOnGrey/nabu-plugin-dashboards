@@ -36,7 +36,7 @@ jobs:
   deploy:
     needs: build
     permissions: { contents: read, packages: read, id-token: write }
-    uses: GreenOnGrey/nabu/.github/workflows/deploy-component.yml@v0.1.7
+    uses: GreenOnGrey/nabu/.github/workflows/deploy-component.yml@v0.1.8
     with:
       component: nabu-plugin-dashboards
       tag: ${{ github.ref_name }}
