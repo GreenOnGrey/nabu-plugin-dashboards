@@ -1,0 +1,33 @@
+# Release of nabu-plugin-dashboards (FTR.NAB.PLG-0001 R11, FTR.NAB.DSH-0001 R6).
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions: { contents: read }
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: write, id-token: write, attestations: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Metadata
+        id: meta
+        run: |
+          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must be vX.Y.Z"; exit 1; }
+          { echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"; echo "tag=$GITHUB_REF_NAME"; } >>"$GITHUB_OUTPUT"
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          build-args: VERSION=${{ steps.meta.outputs.tag }}
+      - name: Deploy to the stand
+        uses: GreenOnGrey/nabu/.github/workflows/deploy-component.yml@v0.1.7
+        with:
+          component: nabu-plugin-dashboards
+          tag: ${{ steps.meta.outputs.tag }}
+          verify_signature: false
+        secrets: inherit
