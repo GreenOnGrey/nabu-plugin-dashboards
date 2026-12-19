@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -17,15 +18,6 @@ import (
 
 	"github.com/GreenOnGrey/nabu-plugin-dashboards/migrations"
 )
-
-func LoadConfig() Config {
-	addr := strings.TrimSpace(os.Getenv("HTTP_ADDR"))
-	if addr == "" {
-		addr = ":8080"
-	}
-	return Config{DatabaseURL: os.Getenv("DATABASE_URL"), Addr: addr, Version: os.Getenv("PLUGIN_VERSION"),
-		CoreURL: strings.TrimRight(os.Getenv("NABU_CORE_URL"), "/")}
-}
 
 // Manifest is served at GET /plugin/manifest (FTR.NAB.PLG-0001 tech §3).
 func (c Config) Manifest() map[string]any {
@@ -38,8 +30,8 @@ func (c Config) Manifest() map[string]any {
 		"apiVersion": "1",
 		"ui": map[string]any{
 			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.31.0",
-			"sections":      []map[string]any{{"key": "dashboards", "labelKey": "plugins.dashboards.title", "icon": "chart", "order": 50}},
-			"adminSections": []map[string]any{{"key": "dashboards-admin", "labelKey": "plugins.dashboards.adminTitle", "icon": "chart"}},
+			"sections":      []map[string]any{{"key": "dashboards", "labelKey": "nav.dashboards", "icon": "chart", "order": 50}},
+			"adminSections": []map[string]any{{"key": "dashboards-admin", "labelKey": "admin.dashboards.title", "icon": "chart"}},
 		},
 		"mcp":           map[string]any{"url": "/mcp"},
 		"jobKinds":      []map[string]any{{"kind": "dashboards.refresh", "timeoutSec": 60, "maxAttempts": 2}},
@@ -66,6 +58,53 @@ func Migrate(ctx context.Context, dsn string) error {
 	return goose.UpContext(ctx, db, ".")
 }
 
+// Server owns the plugin HTTP routes and the database pool.
+type Server struct {
+	cfg     Config
+	pool    *pgxpool.Pool
+	jobsOK  atomic.Int64
+	jobsErr atomic.Int64
+}
+
+// NewServer builds the plugin server for the given configuration and database.
+func NewServer(cfg Config, pool *pgxpool.Pool) *Server {
+	return &Server{cfg: cfg, pool: pool}
+}
+
+// Handler mounts the plugin HTTP API: manifest, MCP, jobs, lifecycle events,
+// gateway stub and UI.
+func (s *Server) Handler() http.Handler {
+	r := chi.NewRouter()
+	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"status": "ok"})
+	})
+	r.Get("/plugin/manifest", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, s.cfg.Manifest()) })
+	r.Get("/metrics", s.MetricsHTTP)
+	r.Group(func(r chi.Router) {
+		r.Use(authenticate(s.cfg))
+		r.Post("/mcp", s.MCPHTTP)
+		r.Post("/internal/v1/jobs/{kind}", s.JobHTTP)
+		r.Post("/internal/v1/events", s.EventsHTTP)
+		r.Get("/state", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, map[string]any{"available": true})
+		})
+	})
+	if st, err := os.Stat(s.cfg.WebDir); err == nil && st.IsDir() {
+		files := http.StripPrefix("/plugins/dashboards/ui/", http.FileServer(http.Dir(s.cfg.WebDir)))
+		r.Handle("/plugins/dashboards/ui/*", files)
+	}
+	return r
+}
+
+// MetricsHTTP serves the Prometheus metrics of the dashboards stub.
+func (s *Server) MetricsHTTP(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	fmt.Fprintf(w, "# HELP nabu_plugin_dashboards_jobs_total Refreshes of the dashboards plugin by result.\n")
+	fmt.Fprintf(w, "# TYPE nabu_plugin_dashboards_jobs_total counter\n")
+	fmt.Fprintf(w, "nabu_plugin_dashboards_jobs_total{result=\"ok\"} %d\n", s.jobsOK.Load())
+	fmt.Fprintf(w, "nabu_plugin_dashboards_jobs_total{result=\"error\"} %d\n", s.jobsErr.Load())
+}
+
 // Run serves the plugin HTTP API: Manifest, MCP, jobs, lifecycle events and UI.
 func Run(ctx context.Context, cfg Config) error {
 	if cfg.DatabaseURL == "" {
@@ -79,17 +118,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := pool.Ping(ctx); err != nil {
 		return fmt.Errorf("postgres: %w", err)
 	}
-	r := chi.NewRouter()
-	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
-	r.Get("/plugin/manifest", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, cfg.Manifest()) })
-	r.Post("/mcp", handleMCP)
-	r.Post("/internal/v1/events", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, map[string]any{"ok": true}) })
-	r.Post("/internal/v1/jobs/{kind}", func(w http.ResponseWriter, r *http.Request) {
-		slog.InfoContext(r.Context(), "dashboard refresh job", "kind", chi.URLParam(r, "kind"))
-		writeJSON(w, map[string]any{"result": "ok"})
-	})
-	r.Get("/state", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, map[string]any{"available": true}) })
-	srv := &http.Server{Addr: cfg.Addr, Handler: r, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: cfg.Addr, Handler: NewServer(cfg, pool).Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -104,35 +133,17 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
+	writeJSONStatus(w, http.StatusOK, v)
+}
+
+func writeJSONStatus(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// handleMCP serves an empty tool list: the dashboards stub declares no tools yet.
-func handleMCP(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id"`
-		Method  string          `json:"method"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
-		return
-	}
-	result := any(nil)
-	switch req.Method {
-	case "initialize":
-		result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{"listChanged": false}}, "serverInfo": map[string]any{"name": "nabu-plugin-dashboards", "version": "0.1.0"}}
-	case "tools/list":
-		result = map[string]any{"tools": []any{}}
-	case "tools/call":
-		result = map[string]any{"content": []map[string]string{{"type": "text", "text": "dashboards tools are not implemented yet"}}, "isError": true}
-	default:
-		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
-		return
-	}
-	if req.ID == nil {
-		req.ID = json.RawMessage(`null`)
-	}
-	writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+func errJSON(w http.ResponseWriter, status int, code, message string) {
+	writeJSONStatus(w, status, map[string]any{"error": map[string]any{"code": code, "message": message}})
 }
+
+var _ = strings.TrimSpace

@@ -1,14 +1,14 @@
 id: dashboards
 name: Dashboards
-version: 0.1.0
+version: 0.2.0
 apiVersion: "1"
 ui:
   entry: /plugins/dashboards/ui/remoteEntry.js
   uiKit: 1.31.0
   sections:
-    - { key: dashboards, labelKey: plugins.dashboards.title, icon: chart, order: 50 }
+    - { key: dashboards, labelKey: nav.dashboards, icon: chart, order: 50 }
   adminSections:
-    - { key: dashboards-admin, labelKey: plugins.dashboards.adminTitle, icon: chart }
+    - { key: dashboards-admin, labelKey: admin.dashboards.title, icon: chart }
 mcp: { url: /mcp }
 jobKinds:
   - { kind: dashboards.refresh, timeoutSec: 60, maxAttempts: 2 }

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "tsc -b --noEmit",
+    "lint": "tsc -b --noEmit && ui-kit-check src/styles.css",
     "test": "vitest run"
   },
   "dependencies": {
