@@ -1,0 +1,4 @@
+# Accepted findings of the blocking image scan in release.yml.
+# The Code scanning report still lists everything; entries need a reason and
+# an expiry date so an expired exception blocks the release again.
+vulnerabilities: []
