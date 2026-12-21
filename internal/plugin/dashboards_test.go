@@ -3,6 +3,8 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -65,5 +67,58 @@ func TestAdminScope(t *testing.T) {
 	}
 	if hasAdmin(context.WithValue(context.Background(), claimsKey{}, &CoreClaims{Scope: []string{"user"}})) {
 		t.Fatal("user scope treated as admin")
+	}
+}
+
+// DSH2-38/DSH2-39: read-only tools carry readOnlyHint so the core confirmation
+// mechanism holds only mutating/destructive dashboard actions.
+func TestDashboardToolAnnotations(t *testing.T) {
+	readOnly := map[string]bool{}
+	for _, def := range dashboardToolDefs() {
+		name, _ := def["name"].(string)
+		if ann, ok := def["annotations"].(map[string]any); ok {
+			if v, _ := ann["readOnlyHint"].(bool); v {
+				readOnly[name] = true
+			}
+		}
+	}
+	for _, name := range []string{"dashboard_list", "dashboard_get", "dashboard_data_get"} {
+		if !readOnly[name] {
+			t.Fatalf("%s must be readOnlyHint=true", name)
+		}
+	}
+	for _, name := range []string{"dashboard_delete", "dashboard_update", "dashboard_visualization_delete", "dashboard_visualization_attach"} {
+		if readOnly[name] {
+			t.Fatalf("%s must not be readOnlyHint=true", name)
+		}
+	}
+}
+
+// DSH2-36: core usage attributed to the plugin is parsed for admin statistics.
+func TestCoreUsage(t *testing.T) {
+	day := "2026-12-21"
+	uid := uuid.New()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/plugins/dashboards/usage/daily" || r.URL.Query().Get("from") != "2026-12-01" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{
+			{"day": day, "userId": uid, "kind": "generation", "calls": 2, "tokensIn": 100, "tokensOut": 50, "costUsd": 0.12},
+			{"day": day, "userId": uid, "kind": "chat", "calls": 1, "tokensIn": 30, "tokensOut": 10, "costUsd": 0.03},
+		}})
+	}))
+	defer ts.Close()
+	srv := &Server{cfg: Config{CoreURL: ts.URL, Secret: "secret"}}
+	rows, err := srv.coreUsage(context.Background(), "2026-12-01", "2026-12-31")
+	if err != nil {
+		t.Fatalf("coreUsage: %v", err)
+	}
+	if len(rows) != 2 || rows[0].TokensIn != 100 || rows[0].Kind != "generation" || rows[1].Kind != "chat" || rows[1].CostUsd != 0.03 {
+		t.Fatalf("unexpected usage rows: %+v", rows)
 	}
 }
