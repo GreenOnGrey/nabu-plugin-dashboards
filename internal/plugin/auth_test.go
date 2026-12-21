@@ -34,7 +34,7 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("admin sections: %+v", admin)
 	}
 	kinds := m["jobKinds"].([]map[string]any)
-	if len(kinds) != 1 || kinds[0]["kind"] != "dashboards.refresh" || kinds[0]["timeoutSec"] != 60 || kinds[0]["maxAttempts"] != 2 {
+	if len(kinds) != 1 || kinds[0]["kind"] != "dashboards.refresh" || kinds[0]["timeoutSec"] != 1800 || kinds[0]["maxAttempts"] != 1 {
 		t.Fatalf("job kinds: %+v", kinds)
 	}
 	lifecycle, _ := m["lifecycle"].(map[string]any)

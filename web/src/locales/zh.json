@@ -1,11 +1,93 @@
 {
-  "dashboards": {
-    "title": "仪表盘",
-    "empty": "这里很快会出现可以用智能体创建的仪表盘",
-    "adminEmpty": "插件已安装。仪表盘设置将在后续版本中提供",
-    "healthLabel": "服务状态",
-    "healthLoading": "检查中…",
-    "healthOk": "运行中",
-    "healthError": "错误"
+  "dsh": {
+    "title": "Dashboards",
+    "loading": "Loading…",
+    "dashboards": "Dashboards",
+    "new": "New dashboard",
+    "newTitle": "New dashboard",
+    "shared": "shared",
+    "emptyList": "No dashboards yet",
+    "empty": "Create a dashboard or ask the agent to build a chart in chat.",
+    "refresh": "Refresh",
+    "settings": "Settings",
+    "staleViewer": "Some data is outdated",
+    "retry": "Retry",
+    "never": "never updated",
+    "open": "Open",
+    "resize": "Resize",
+    "noVisualizations": "No visualizations yet",
+    "noVisualizationsHint": "Ask the agent in chat to create a chart and add it to this dashboard.",
+    "chat": "Chat",
+    "collapse": "Collapse",
+    "chatEmpty": "Ask about this dashboard and its data.",
+    "chatPlaceholder": "Message the agent…",
+    "send": "Send",
+    "close": "Close",
+    "contract": "Contract and prompt",
+    "detach": "Detach",
+    "delete": "Delete",
+    "name": "Title",
+    "interval": "Refresh interval",
+    "intervals": {
+      "1h": "Every hour",
+      "1d": "Once a day",
+      "1w": "Once a week"
+    },
+    "model": "Data refresh model",
+    "modelHint": "If empty, the plugin default model and the personal agent model are used.",
+    "share": "Access",
+    "groupPlaceholder": "Group UUID (empty — not shared)",
+    "shareHint": "One team except All users. View-only for members.",
+    "cancel": "Cancel",
+    "save": "Save",
+    "adminTitle": "Dashboards",
+    "tabs": {
+      "settings": "Settings",
+      "stats": "Statistics"
+    },
+    "defaultModel": "Default model for refreshes",
+    "noDefaultModel": "Not selected",
+    "defaultModelHint": "Used when a dashboard has no model of its own.",
+    "availableIntervals": "Available refresh intervals",
+    "defaultInterval": "Default interval",
+    "intervalHint": "Dashboards using a removed interval move to the new default.",
+    "saved": "Saved",
+    "month": "Month",
+    "kpi": {
+      "users": "users",
+      "dashboards": "dashboards",
+      "runs": "dashboard refreshes",
+      "generations": "chart generations",
+      "cost": "cost for the month"
+    },
+    "chart": {
+      "cost": "Cost by day",
+      "refresh": "refresh",
+      "chat": "chat",
+      "tokens": "Tokens by day"
+    },
+    "table": {
+      "user": "User",
+      "dashboards": "Dashboards",
+      "runs": "Refreshes ok / errors",
+      "generations": "Generations",
+      "tokens": "Tokens",
+      "costRefresh": "Refresh cost",
+      "costChat": "Chat cost",
+      "total": "Total",
+      "last": "Last refresh"
+    },
+    "noStats": "No data for this month",
+    "status": {
+      "ok": "up to date",
+      "warning": "outdated",
+      "error": "error",
+      "generating": "generating",
+      "stale": "stale",
+      "empty": "empty"
+    },
+    "noData": "No data",
+    "generating": "Generating data…",
+    "notShared": "Not shared"
   }
 }

@@ -1,8 +1,8 @@
 # nabu-plugin-dashboards
 
-Dashboards plugin stub of Nabu (FTR.NAB.DSH-0001). It is a separate service with its own PostgreSQL database and a Module Federation UI. In this version it provides empty section placeholders, lifecycle handling for user data and a `dashboards.refresh` job stub; real dashboards are the next feature.
+Dashboards and standalone visualizations plugin of Nabu (FTR.NAB.DSH-0002). It is a separate service with its own PostgreSQL database, MCP tools, background refresh jobs and a Module Federation UI with ECharts charts and a 12-column drag/resize grid.
 
-The plugin checks core-signed JWTs against the core JWKS, serves `/healthz` and the manifest, exposes an empty MCP tool list, handles `user.archived`, `user.restored` and `user.purged` idempotently and serves its UI under `/plugins/dashboards/ui/`.
+The plugin checks core-signed JWTs against the core JWKS, serves `/healthz`, manifest and MCP dashboard tools, generates data through the core model gateway with JSON Schema contract validation and three attempts, syncs `dashboards.refresh` jobs with core time zones, serves admin settings and statistics, and handles user lifecycle events idempotently. UI is served under `/plugins/dashboards/ui/`.
 
 ## Local checks
 

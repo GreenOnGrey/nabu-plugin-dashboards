@@ -153,8 +153,8 @@ func TestHealthAndManifest(t *testing.T) {
 	}
 }
 
-// DSH-01, DSH-05: MCP works only with a core-signed token and has no tools.
-func TestMCPEmptyAndGateways(t *testing.T) {
+// DSH2-13: MCP works only with a core-signed token and exposes dashboard tools.
+func TestMCPDashboardToolsAndGateways(t *testing.T) {
 	env := testEnvWith(t, nil)
 	uid := uuid.New()
 	tok := env.token(uid, "user", "")
@@ -170,8 +170,17 @@ func TestMCPEmptyAndGateways(t *testing.T) {
 		t.Fatalf("mcp status %d", status)
 	}
 	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 0 {
-		t.Fatalf("expected no tools, got %+v", tools)
+	if len(tools) == 0 {
+		t.Fatalf("expected dashboard tools, got %+v", tools)
+	}
+	foundList := false
+	for _, raw := range tools {
+		if m, ok := raw.(map[string]any); ok && m["name"] == "dashboard_list" {
+			foundList = true
+		}
+	}
+	if !foundList {
+		t.Fatalf("dashboard_list is not exposed: %+v", tools)
 	}
 	status, out = env.json(http.MethodPost, "/mcp", tok, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": map[string]any{}})
 	if status != http.StatusOK || out["result"].(map[string]any)["serverInfo"].(map[string]any)["name"] != "nabu-plugin-dashboards" {
@@ -180,6 +189,10 @@ func TestMCPEmptyAndGateways(t *testing.T) {
 	status, out = env.json(http.MethodPost, "/mcp", tok, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "nope"}})
 	if status != http.StatusOK || out["result"].(map[string]any)["isError"] != true {
 		t.Fatalf("tools/call: %d %+v", status, out)
+	}
+	status, out = env.json(http.MethodPost, "/mcp", tok, map[string]any{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": map[string]any{"name": "dashboard_list", "arguments": map[string]any{}}})
+	if status != http.StatusOK || out["result"].(map[string]any)["isError"] == true {
+		t.Fatalf("dashboard_list: %d %+v", status, out)
 	}
 }
 

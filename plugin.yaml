@@ -1,6 +1,6 @@
 id: dashboards
 name: Dashboards
-version: 0.2.0
+version: 0.3.0
 apiVersion: "1"
 ui:
   entry: /plugins/dashboards/ui/remoteEntry.js
@@ -11,7 +11,7 @@ ui:
     - { key: dashboards-admin, labelKey: admin.dashboards.title, icon: chart }
 mcp: { url: /mcp }
 jobKinds:
-  - { kind: dashboards.refresh, timeoutSec: 60, maxAttempts: 2 }
+  - { kind: dashboards.refresh, timeoutSec: 1800, maxAttempts: 1 }
 serviceAgents: []
 lifecycle: { userData: true }
-capabilities: []
+capabilities: [models, mcp]

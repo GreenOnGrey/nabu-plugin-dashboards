@@ -74,6 +74,24 @@ func (s *Server) JobHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"result": "ok"})
 		return
 	}
+	// FTR.NAB.DSH-0002 R9: a real dashboard refresh walks its visualizations;
+	// an empty payload keeps the stub idempotency check for old tests/jobs.
+	if userID != nil && len(in.Payload) > 0 {
+		var payload struct {
+			DashboardID uuid.UUID `json:"dashboardId"`
+		}
+		if json.Unmarshal(in.Payload, &payload) == nil && payload.DashboardID != uuid.Nil {
+			if _, err := s.pool.Exec(ctx, `UPDATE dashboard_job_runs SET state='running' WHERE run_id=$1`, in.RunID); err == nil {
+				if err := s.refreshDashboard(ctx, *userID, payload.DashboardID, in.RunID, "dashboard_refresh"); err != nil {
+					_, _ = s.pool.Exec(context.Background(), `UPDATE dashboard_job_runs SET state='error', finished_at=now() WHERE run_id=$1`, in.RunID)
+					s.jobsErr.Add(1)
+					errJSON(w, http.StatusInternalServerError, "job_failed", err.Error())
+					return
+				}
+				_, _ = s.pool.Exec(ctx, `UPDATE dashboard_job_runs SET state='ok', finished_at=now() WHERE run_id=$1`, in.RunID)
+			}
+		}
+	}
 	s.jobsOK.Add(1)
 	writeJSON(w, map[string]any{"result": "ok"})
 }
@@ -155,6 +173,18 @@ func applyLifecycle(ctx context.Context, tx pgx.Tx, in lifecycleEvent) error {
 	case eventPurged:
 		if _, err := tx.Exec(ctx, `DELETE FROM dashboard_job_runs WHERE user_id=$1`, in.UserID); err != nil {
 			return err
+		}
+		for _, q := range []string{
+			`DELETE FROM dashboard_messages WHERE user_id=$1`,
+			`DELETE FROM dashboard_chats WHERE user_id=$1`,
+			`DELETE FROM dashboard_refresh_runs WHERE owner_id=$1`,
+			`DELETE FROM dashboard_shares WHERE dashboard_id IN (SELECT id FROM dashboards WHERE owner_id=$1)`,
+			`DELETE FROM visualizations WHERE owner_id=$1`,
+			`DELETE FROM dashboards WHERE owner_id=$1`,
+		} {
+			if _, err := tx.Exec(ctx, q, in.UserID); err != nil {
+				return err
+			}
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM dashboard_user_state WHERE user_id=$1`, in.UserID)
 		return err

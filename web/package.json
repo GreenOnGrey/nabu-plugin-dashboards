@@ -12,6 +12,7 @@
   "dependencies": {
     "@green-on-grey/ui-kit": "1.31.0",
     "@tanstack/react-query": "^5.103.2",
+    "echarts": "^6.1.0",
     "i18next": "^26.4.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
