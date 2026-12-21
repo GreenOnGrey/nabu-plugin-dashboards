@@ -34,10 +34,10 @@ func (c Config) Manifest() map[string]any {
 			"adminSections": []map[string]any{{"key": "dashboards-admin", "labelKey": "admin.dashboards.title", "icon": "chart"}},
 		},
 		"mcp":           map[string]any{"url": "/mcp"},
-		"jobKinds":      []map[string]any{{"kind": "dashboards.refresh", "timeoutSec": 60, "maxAttempts": 2}},
+		"jobKinds":      []map[string]any{{"kind": "dashboards.refresh", "timeoutSec": 1800, "maxAttempts": 1}},
 		"serviceAgents": []string{},
 		"lifecycle":     map[string]any{"userData": true},
-		"capabilities":  []string{},
+		"capabilities":  []string{"models", "mcp"},
 	}
 }
 
@@ -88,6 +88,8 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/state", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, map[string]any{"available": true})
 		})
+		s.registerDashboardRoutes(r)
+		s.registerAdminRoutes(r)
 	})
 	if st, err := os.Stat(s.cfg.WebDir); err == nil && st.IsDir() {
 		files := http.StripPrefix("/plugins/dashboards/ui/", http.FileServer(http.Dir(s.cfg.WebDir)))

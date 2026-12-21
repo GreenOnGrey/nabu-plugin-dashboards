@@ -20,26 +20,24 @@ function ctx(admin: boolean): PluginHostContext {
   };
 }
 
-// DSH-03: the user section is an empty state of the kit, without fake dashboards.
-describe("FTR.NAB.DSH-0001 user dashboards section", () => {
-  it("renders the kit Empty state with the localized stub text", () => {
+// DSH2-01: the user section starts with the kit Empty loading state and the localized title.
+describe("FTR.NAB.DSH-0002 user dashboards section", () => {
+  it("renders the loading state with the plugin locale", () => {
     const html = renderToStaticMarkup(
       <I18nextProvider i18n={i18n}><Routes {...ctx(false)} /></I18nextProvider>,
     );
     expect(html).toContain("empty dashed");
-    expect(html).toContain("Дашборды");
-    expect(html).toContain("Скоро здесь появятся дашборды");
+    expect(html).toContain("Загрузка…");
   });
 });
 
-// DSH-04: the admin section is a stub with the kit Empty and the service health.
-describe("FTR.NAB.DSH-0001 admin dashboards section", () => {
-  it("renders the admin stub and the health label", () => {
+// DSH2-34: the admin section loads plugin settings instead of the old stub.
+describe("FTR.NAB.DSH-0002 admin dashboards section", () => {
+  it("renders the loading state of the admin section", () => {
     const html = renderToStaticMarkup(
       <I18nextProvider i18n={i18n}><Routes {...ctx(true)} /></I18nextProvider>,
     );
     expect(html).toContain("empty dashed");
-    expect(html).toContain("Плагин установлен. Настройки дашбордов появятся в следующих версиях");
-    expect(html).toContain("Статус сервиса");
+    expect(html).toContain("Загрузка…");
   });
 });
