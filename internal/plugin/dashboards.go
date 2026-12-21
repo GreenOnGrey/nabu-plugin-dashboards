@@ -376,7 +376,7 @@ func (s *Server) getVisualization(ctx context.Context, uid, id uuid.UUID) (*Visu
 	return &v, owner, true, nil
 }
 
-var chartTypes = map[string]bool{"bar": true, "stacked_bar": true, "line": true, "area": true, "pie": true, "scatter": true, "kpi": true, "candlestick": true, "factor_analysis": true}
+var chartTypes = map[string]bool{"bar": true, "stacked_bar": true, "line": true, "area": true, "pie": true, "scatter": true, "kpi": true, "candlestick": true, "waterfall": true}
 
 func validateChartSpec(chartType string, spec json.RawMessage) error {
 	if !chartTypes[chartType] {
