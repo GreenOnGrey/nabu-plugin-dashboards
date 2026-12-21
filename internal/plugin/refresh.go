@@ -151,21 +151,45 @@ func (s *Server) generateVisualization(ctx context.Context, owner, vizID uuid.UU
 		return err
 	}
 	model, merr := s.resolveModel(ctx, v)
+	if merr != nil && s.cfg.CoreURL != "" && s.cfg.Secret != "" {
+		model, merr = nil, nil
+	}
 	var lastErr string
-	if merr != nil {
+	if merr != nil && (s.cfg.CoreURL == "" || s.cfg.Secret == "") {
 		lastErr = merr.Error()
 	} else {
+		useAgent := s.cfg.CoreURL != "" && s.cfg.Secret != ""
 		for attempt := 1; attempt <= 3; attempt++ {
-			reply, err := s.modelChat(ctx, model, dataSystemPrompt(), dataUserPrompt(v, lastErr), true)
+			system := dataSystemPrompt()
+			user := dataUserPrompt(v, lastErr)
+			var text string
+			var reply *chatReply
+			var err error
+			if useAgent {
+				text, err = s.coreGenerateAgent(ctx, owner, model, system, user, "generation")
+			} else {
+				reply, err = s.modelChat(ctx, model, system, user, true)
+				if reply != nil {
+					text = reply.Text
+				}
+			}
 			if err != nil {
 				lastErr = err.Error()
-				s.recordRun(ctx, v.DashboardID, &vizID, owner, kind, attempt, "failed", "agent_error", lastErr, reply, &model.Model)
+				var mn *string
+				if model != nil {
+					mn = &model.Model
+				}
+				s.recordRun(ctx, v.DashboardID, &vizID, owner, kind, attempt, "failed", "agent_error", lastErr, reply, mn)
 				continue
 			}
-			data := extractJSON(reply.Text)
+			data := extractJSON(text)
 			if err := validateData(v.DataContract, data); err != nil {
 				lastErr = err.Error()
-				s.recordRun(ctx, v.DashboardID, &vizID, owner, kind, attempt, "failed", "validation_failed", lastErr, reply, &model.Model)
+				var mn *string
+				if model != nil {
+					mn = &model.Model
+				}
+				s.recordRun(ctx, v.DashboardID, &vizID, owner, kind, attempt, "failed", "validation_failed", lastErr, reply, mn)
 				continue
 			}
 			_, err = s.pool.Exec(ctx, `UPDATE visualizations SET data=$2, data_status='ready', last_error=NULL,
@@ -173,7 +197,14 @@ func (s *Server) generateVisualization(ctx context.Context, owner, vizID uuid.UU
 			if err != nil {
 				return err
 			}
-			s.recordRun(ctx, v.DashboardID, &vizID, owner, kind, attempt, "ok", "", "", reply, &model.Model)
+			var mn *string
+			if model != nil {
+				mn = &model.Model
+			}
+			s.recordRun(ctx, v.DashboardID, &vizID, owner, kind, attempt, "ok", "", "", reply, mn)
+			if refreshed, _, ok, _ := s.getVisualization(ctx, owner, vizID); ok && refreshed != nil {
+				s.refreshCards(ctx, owner, refreshed)
+			}
 			return nil
 		}
 	}
@@ -467,6 +498,84 @@ func (s *Server) coreAgentChat(ctx context.Context, uid, dashboardID uuid.UUID, 
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&posted); err != nil || posted.MessageID == uuid.Nil {
 		return "", fmt.Errorf("core chat message: bad answer")
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
+			base+"/chat/users/"+uid.String()+"/messages/"+posted.MessageID.String()+"/answer", nil)
+		req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			return "", err
+		}
+		var answer struct {
+			Status    string `json:"status"`
+			Text      string `json:"text"`
+			ErrorText string `json:"errorText"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&answer)
+		resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return "", fmt.Errorf("core chat answer returned HTTP %d", resp.StatusCode)
+		}
+		switch answer.Status {
+		case "done":
+			return answer.Text, nil
+		case "failed", "cancelled":
+			if answer.ErrorText != "" {
+				return "", fmt.Errorf("%s", answer.ErrorText)
+			}
+			return "", fmt.Errorf("personal agent failed")
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return "", fmt.Errorf("personal agent did not answer in time")
+}
+
+// coreGenerateAgent runs one generation through the owner's personal agent with
+// the dashboard model override and plugin usage attribution.
+func (s *Server) coreGenerateAgent(ctx context.Context, uid uuid.UUID, model *ModelChoice, system, prompt, purpose string) (string, error) {
+	base := strings.TrimRight(s.cfg.CoreURL, "/") + "/internal/v1/plugins/dashboards"
+	createBody, _ := json.Marshal(map[string]any{"title": "Dashboard data generation"})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations", bytes.NewReader(createBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	var created struct {
+		ID uuid.UUID `json:"id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	resp.Body.Close()
+	if resp.StatusCode >= 400 || created.ID == uuid.Nil {
+		return "", fmt.Errorf("core chat create returned HTTP %d", resp.StatusCode)
+	}
+	msgBody, _ := json.Marshal(map[string]any{
+		"text":    "[Data generation task. " + system + "]\n" + prompt,
+		"context": map[string]any{"plugin": "dashboards", "purpose": purpose},
+		"model":   model,
+		"purpose": purpose,
+	})
+	req, _ = http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations/"+created.ID.String()+"/messages", bytes.NewReader(msgBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	resp, err = (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	var posted struct {
+		MessageID uuid.UUID `json:"messageId"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&posted)
+	resp.Body.Close()
+	if resp.StatusCode >= 400 || posted.MessageID == uuid.Nil {
+		return "", fmt.Errorf("core chat message returned HTTP %d", resp.StatusCode)
 	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {

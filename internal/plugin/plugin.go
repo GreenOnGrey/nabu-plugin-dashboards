@@ -29,9 +29,10 @@ func (c Config) Manifest() map[string]any {
 		"id": "dashboards", "name": "Dashboards", "version": v,
 		"apiVersion": "1",
 		"ui": map[string]any{
-			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.31.0",
+			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.32.0",
 			"sections":      []map[string]any{{"key": "dashboards", "labelKey": "nav.dashboards", "icon": "chart", "order": 50}},
 			"adminSections": []map[string]any{{"key": "dashboards-admin", "labelKey": "admin.dashboards.title", "icon": "chart"}},
+			"cards":         []map[string]any{{"key": "visualization", "export": "./chat-cards"}},
 		},
 		"mcp":           map[string]any{"url": "/mcp"},
 		"jobKinds":      []map[string]any{{"kind": "dashboards.refresh", "timeoutSec": 1800, "maxAttempts": 1}},

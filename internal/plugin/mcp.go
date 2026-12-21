@@ -20,8 +20,8 @@ func mcpSchema(props map[string]any, required ...string) map[string]any {
 
 func dashboardToolDefs() []map[string]any {
 	return []map[string]any{
-		{"name": "dashboard_list", "description": "List dashboards available to the user (own and shared).", "inputSchema": mcpSchema(map[string]any{})},
-		{"name": "dashboard_get", "description": "Get a dashboard or visualization with settings, chart spec, contract/prompt (owner only), data and errors.", "inputSchema": mcpSchema(map[string]any{
+		{"name": "dashboard_list", "description": "List dashboards available to the user (own and shared).", "inputSchema": mcpSchema(map[string]any{}), "annotations": map[string]any{"readOnlyHint": true}},
+		{"name": "dashboard_get", "description": "Get a dashboard or visualization with settings, chart spec, contract/prompt (owner only), data and errors.", "annotations": map[string]any{"readOnlyHint": true}, "inputSchema": mcpSchema(map[string]any{
 			"dashboardId":     map[string]any{"type": "string"},
 			"visualizationId": map[string]any{"type": "string"},
 		})},
@@ -41,7 +41,7 @@ func dashboardToolDefs() []map[string]any {
 		{"name": "dashboard_delete", "description": "Delete a dashboard; its visualizations become standalone.", "inputSchema": mcpSchema(map[string]any{"dashboardId": map[string]any{"type": "string"}}, "dashboardId")},
 		{"name": "dashboard_visualization_create", "description": "Create a dataviz visualization (chart or KPI) with chartType, spec, JSON Schema dataContract and dataPrompt. Starts background data generation. Optionally attach to a dashboard.", "inputSchema": mcpSchema(map[string]any{
 			"title":        map[string]any{"type": "string"},
-			"chartType":    map[string]any{"type": "string", "enum": []string{"bar", "stacked_bar", "line", "area", "pie", "scatter", "kpi"}},
+			"chartType":    map[string]any{"type": "string", "enum": []string{"bar", "stacked_bar", "line", "area", "pie", "scatter", "kpi", "candlestick", "factor_analysis"}},
 			"spec":         map[string]any{"type": "object"},
 			"dataContract": map[string]any{"type": "object"},
 			"dataPrompt":   map[string]any{"type": "string"},
@@ -71,7 +71,7 @@ func dashboardToolDefs() []map[string]any {
 		{"name": "dashboard_refresh", "description": "Start a manual refresh of a dashboard or a visualization.", "inputSchema": mcpSchema(map[string]any{
 			"dashboardId": map[string]any{"type": "string"}, "visualizationId": map[string]any{"type": "string"},
 		})},
-		{"name": "dashboard_data_get", "description": "Read current data and contract of a visualization.", "inputSchema": mcpSchema(map[string]any{"visualizationId": map[string]any{"type": "string"}}, "visualizationId")},
+		{"name": "dashboard_data_get", "description": "Read current data and contract of a visualization.", "annotations": map[string]any{"readOnlyHint": true}, "inputSchema": mcpSchema(map[string]any{"visualizationId": map[string]any{"type": "string"}}, "visualizationId")},
 	}
 }
 
@@ -273,6 +273,7 @@ func (s *Server) callDashboardTool(r *http.Request, name string, args json.RawMe
 		if err != nil {
 			return err.Error(), true
 		}
+		s.syncCard(ctx, uid, v)
 		return jsonText(map[string]any{"visualizationId": v.ID, "status": "generating"}), false
 	case "dashboard_visualization_update":
 		id, err := uuid.Parse(str("visualizationId"))
@@ -289,6 +290,7 @@ func (s *Server) callDashboardTool(r *http.Request, name string, args json.RawMe
 		if err != nil {
 			return err.Error(), true
 		}
+		s.syncCard(ctx, uid, v)
 		return jsonText(v), false
 	case "dashboard_visualization_delete":
 		id, err := uuid.Parse(str("visualizationId"))

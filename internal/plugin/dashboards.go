@@ -376,7 +376,7 @@ func (s *Server) getVisualization(ctx context.Context, uid, id uuid.UUID) (*Visu
 	return &v, owner, true, nil
 }
 
-var chartTypes = map[string]bool{"bar": true, "stacked_bar": true, "line": true, "area": true, "pie": true, "scatter": true, "kpi": true}
+var chartTypes = map[string]bool{"bar": true, "stacked_bar": true, "line": true, "area": true, "pie": true, "scatter": true, "kpi": true, "candlestick": true, "factor_analysis": true}
 
 func validateChartSpec(chartType string, spec json.RawMessage) error {
 	if !chartTypes[chartType] {
@@ -823,7 +823,24 @@ func (s *Server) deleteVisualization(ctx context.Context, uid, id uuid.UUID) err
 	if !owner {
 		return badCode(http.StatusForbidden, "dashboard_read_only", "only the owner can delete the visualization")
 	}
+	var title string
+	_ = s.pool.QueryRow(ctx, `SELECT title FROM visualizations WHERE id=$1`, id).Scan(&title)
+	var convs []uuid.UUID
+	if rows, err := s.pool.Query(ctx, `SELECT conversation_id FROM dashboard_cards WHERE visualization_id=$1`, id); err == nil {
+		for rows.Next() {
+			var c uuid.UUID
+			if rows.Scan(&c) == nil {
+				convs = append(convs, c)
+			}
+		}
+		rows.Close()
+	}
 	_, err = s.pool.Exec(ctx, `DELETE FROM visualizations WHERE id=$1`, id)
+	if err == nil {
+		for _, conv := range convs {
+			_, _ = s.upsertCard(ctx, uid, conv, id, map[string]any{"visualizationId": id, "title": title, "deleted": true})
+		}
+	}
 	return err
 }
 
