@@ -897,6 +897,39 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 			}
 		}
 	}
+	r.Get("/groups", handled(func(w http.ResponseWriter, r *http.Request) error {
+		uid, err := currentUser(r.Context())
+		if err != nil {
+			return errUnauthorized
+		}
+		groups := []map[string]any{}
+		if s.cfg.CoreURL != "" && s.cfg.Secret != "" {
+			req, err := http.NewRequestWithContext(r.Context(), http.MethodGet,
+				strings.TrimRight(s.cfg.CoreURL, "/")+"/internal/v1/plugins/dashboards/users/"+uid.String()+"/groups", nil)
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+			resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+			if err == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode < 400 {
+					var out struct {
+						Groups []map[string]any `json:"groups"`
+					}
+					if json.NewDecoder(resp.Body).Decode(&out) == nil {
+						for _, g := range out.Groups {
+							if all, _ := g["isAllUsers"].(bool); !all {
+								groups = append(groups, g)
+							}
+						}
+					}
+				}
+			}
+		}
+		writeJSON(w, map[string]any{"items": groups})
+		return nil
+	}))
 	r.Get("/dashboards", handled(func(w http.ResponseWriter, r *http.Request) error {
 		uid, err := currentUser(r.Context())
 		if err != nil {

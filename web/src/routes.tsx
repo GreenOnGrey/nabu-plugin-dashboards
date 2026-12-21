@@ -360,6 +360,7 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
   const [connectionId, setConnectionId] = useState(detail.dashboard.model?.connectionId ?? "");
   const [model, setModel] = useState(detail.dashboard.model?.model ?? "");
   const [groupId, setGroupId] = useState(detail.dashboard.sharedWithGroup?.id ?? "");
+  const [groups, setGroups] = useState<GroupOption[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -367,6 +368,7 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
     call<Settings>(ctx, ADMIN_API, "GET", "/settings").then(setSettings).catch(() => {
       setSettings({ defaultModel: null, availableIntervals: ["1h", "1d", "1w"], defaultInterval: "1d" });
     });
+    call<{ items: GroupOption[] }>(ctx, API, "GET", "/groups").then((r) => setGroups(r.items ?? [])).catch(() => undefined);
   }, [ctx]);
 
   const save = async () => {
@@ -401,7 +403,14 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
           <small className="muted">{t("dsh.modelHint")}</small>
         </label>
         <label className="pd-field"><span>{t("dsh.share")}</span>
-          <input className="inp" placeholder={t("dsh.groupPlaceholder")} value={groupId} onChange={(e) => setGroupId(e.target.value)} />
+          {groups.length > 0 ? (
+            <select className="sel" value={groupId} onChange={(e) => setGroupId(e.target.value)}>
+              <option value="">{t("dsh.notShared")}</option>
+              {groups.map((g) => <option key={g.id} value={g.id}>{g.title || g.id}</option>)}
+            </select>
+          ) : (
+            <input className="inp" placeholder={t("dsh.groupPlaceholder")} value={groupId} onChange={(e) => setGroupId(e.target.value)} />
+          )}
           <small className="muted">{t("dsh.shareHint")}</small>
         </label>
         <div className="pd-modal-actions">
@@ -414,6 +423,7 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
 }
 
 interface Connection { id: string; name: string; enabled?: boolean; models?: { id: string; name?: string }[] }
+interface GroupOption { id: string; title?: string }
 
 function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
   const { t } = useTranslation();

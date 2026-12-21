@@ -387,6 +387,11 @@ func (s *Server) answerDashboardChat(ctx context.Context, uid, dashboardID uuid.
 	if err != nil || d == nil {
 		return "", badCode(http.StatusNotFound, "dashboard_not_found", "dashboard not found")
 	}
+	if s.cfg.CoreURL != "" && s.cfg.Secret != "" {
+		if answer, err := s.coreAgentChat(ctx, uid, dashboardID, d.Title, text); err == nil {
+			return answer, nil
+		}
+	}
 	st, _ := s.settings(ctx)
 	model := st.DefaultModel
 	if d.Model != nil {
@@ -413,4 +418,89 @@ func (s *Server) answerDashboardChat(ctx context.Context, uid, dashboardID uuid.
 	}
 	s.recordRun(ctx, &dashboardID, nil, uid, "chat", 1, "ok", "", "", reply, &model.Model)
 	return reply.Text, nil
+}
+
+// coreAgentChat uses the core personal-agent chat bridge: a dedicated hidden
+// topic per user+dashboard keeps the context and history of the conversation.
+func (s *Server) coreAgentChat(ctx context.Context, uid, dashboardID uuid.UUID, title, text string) (string, error) {
+	base := strings.TrimRight(s.cfg.CoreURL, "/") + "/internal/v1/plugins/dashboards"
+	convID := ""
+	_ = s.pool.QueryRow(ctx, `SELECT conversation_id::text FROM dashboard_chats WHERE user_id=$1 AND dashboard_id=$2`, uid, dashboardID).Scan(&convID)
+	if convID == "" {
+		body, _ := json.Marshal(map[string]any{"title": "Дашборд: " + title})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return "", fmt.Errorf("core chat create returned HTTP %d", resp.StatusCode)
+		}
+		var out struct {
+			ID uuid.UUID `json:"id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.ID == uuid.Nil {
+			return "", fmt.Errorf("core chat create: bad answer")
+		}
+		convID = out.ID.String()
+		_, _ = s.pool.Exec(ctx, `INSERT INTO dashboard_chats (user_id, dashboard_id, conversation_id) VALUES ($1,$2,$3)
+			ON CONFLICT (user_id, dashboard_id) DO UPDATE SET conversation_id=EXCLUDED.conversation_id`, uid, dashboardID, out.ID)
+	}
+	msgCtx, _ := json.Marshal(map[string]any{"plugin": "dashboards", "dashboardId": dashboardID, "title": title})
+	body, _ := json.Marshal(map[string]any{"text": text, "context": json.RawMessage(msgCtx)})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations/"+convID+"/messages", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("core chat message returned HTTP %d", resp.StatusCode)
+	}
+	var posted struct {
+		MessageID uuid.UUID `json:"messageId"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&posted); err != nil || posted.MessageID == uuid.Nil {
+		return "", fmt.Errorf("core chat message: bad answer")
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
+			base+"/chat/users/"+uid.String()+"/messages/"+posted.MessageID.String()+"/answer", nil)
+		req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			return "", err
+		}
+		var answer struct {
+			Status    string `json:"status"`
+			Text      string `json:"text"`
+			ErrorText string `json:"errorText"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&answer)
+		resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return "", fmt.Errorf("core chat answer returned HTTP %d", resp.StatusCode)
+		}
+		switch answer.Status {
+		case "done":
+			return answer.Text, nil
+		case "failed", "cancelled":
+			if answer.ErrorText != "" {
+				return "", fmt.Errorf("%s", answer.ErrorText)
+			}
+			return "", fmt.Errorf("personal agent failed")
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return "", fmt.Errorf("personal agent did not answer in time")
 }

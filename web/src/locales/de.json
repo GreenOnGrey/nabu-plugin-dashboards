@@ -87,6 +87,7 @@
       "empty": "empty"
     },
     "noData": "No data",
-    "generating": "Generating data…"
+    "generating": "Generating data…",
+    "notShared": "Not shared"
   }
 }
