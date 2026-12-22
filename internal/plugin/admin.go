@@ -185,7 +185,7 @@ func (s *Server) registerAdminRoutes(r chi.Router) {
 		}
 		rows, err := s.pool.Query(ctx, `SELECT owner_id, kind, status, attempt,
 			COALESCE(tokens_in,0), COALESCE(tokens_out,0), COALESCE(cost_usd,0), started_at::date::text, started_at
-			FROM dashboard_refresh_runs WHERE started_at >= $1 AND started_at < $2 ORDER BY started_at`, first, next)
+			FROM dashboard_refresh_runs WHERE started_at >= $1 AND started_at < $2 ORDER BY dashboard_refresh_runs.started_at`, first, next)
 		if err != nil {
 			writeErr(w, err)
 			return

@@ -41,6 +41,7 @@
     "cancel": "Cancel",
     "save": "Save",
     "adminTitle": "Dashboards",
+    "adminLead": "Los usuarios crean paneles y gráficos; los horarios de actualización y el modelo predeterminado se configuran aquí.",
     "tabs": {
       "settings": "Settings",
       "stats": "Statistics"

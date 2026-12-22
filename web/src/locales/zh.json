@@ -41,6 +41,7 @@
     "cancel": "Cancel",
     "save": "Save",
     "adminTitle": "Dashboards",
+    "adminLead": "用户创建仪表板和图表；刷新计划和默认模型在此处配置。",
     "tabs": {
       "settings": "Settings",
       "stats": "Statistics"
