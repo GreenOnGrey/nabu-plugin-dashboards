@@ -546,7 +546,6 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
                 <h2>{full.title}</h2>
                 <small className="pd-card-time">{full.lastRefreshedAt ? new Date(full.lastRefreshedAt).toLocaleString(ctx.locale) : t("dsh.never")}</small>
               </div>
-              <span style={{ flex: 1 }} />
               <IconButton name="x" label={t("dsh.close")} onClick={() => setFullId(null)} />
             </header>
             <div className="pd-chart-wrap pd-chart-wrap-full">

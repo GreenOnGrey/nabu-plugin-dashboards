@@ -138,7 +138,6 @@ export default function DashboardChatCard({ card, locale, apiFetch }: DashboardC
                 <h2>{p.title || "Visualization"}</h2>
                 {time && <small className="pd-card-time">{time}</small>}
               </div>
-              <span style={{ flex: 1 }} />
               <button type="button" className="btn sm pd-iconbtn" aria-label={t("dsh.close")} title={t("dsh.close")} onClick={() => setFull(false)}>
                 <Icon name="x" size={15} />
               </button>
