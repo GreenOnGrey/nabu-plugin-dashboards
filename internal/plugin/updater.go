@@ -1,0 +1,444 @@
+package plugin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// FTR.NAB.DSH-0002: unified update queue executed by the dashboards-updater
+// service agent in nabu-core.
+
+type refreshJob struct {
+	ID              uuid.UUID
+	OwnerID         uuid.UUID
+	DashboardID     *uuid.UUID
+	VisualizationID *uuid.UUID
+	Kind            string
+}
+
+func stableMinute(id uuid.UUID) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id.String()))
+	return int(h.Sum32() % 60)
+}
+
+func nextDue(interval string, id uuid.UUID, tz string) time.Time {
+	loc := time.UTC
+	if l, err := time.LoadLocation(tz); err == nil {
+		loc = l
+	}
+	now := time.Now().In(loc)
+	switch interval {
+	case "1h":
+		return now.Truncate(time.Hour).Add(time.Hour)
+	case "1w":
+		h := stableMinute(id)
+		next := time.Date(now.Year(), now.Month(), now.Day(), 3, h, 0, 0, loc)
+		for next.Weekday() != time.Monday || !next.After(now) {
+			next = next.AddDate(0, 0, 1)
+		}
+		return next
+	default:
+		h := stableMinute(id)
+		next := time.Date(now.Year(), now.Month(), now.Day(), 3, h, 0, 0, loc)
+		if !next.After(now) {
+			next = next.AddDate(0, 0, 1)
+		}
+		return next
+	}
+}
+
+func (s *Server) rescheduleDashboard(ctx context.Context, d Dashboard) error {
+	tz := s.ownerTimezone(ctx, d.OwnerID)
+	next := nextDue(d.RefreshInterval, d.ID, tz)
+	_, err := s.pool.Exec(ctx, `UPDATE dashboards SET next_refresh_at=$2, owner_timezone=$3 WHERE id=$1`, d.ID, next, tz)
+	return err
+}
+
+// ensureDispatcherJob creates the single system job in core that wakes the plugin dispatcher.
+func (s *Server) ensureDispatcherJob(ctx context.Context) error {
+	if s.cfg.CoreURL == "" || s.cfg.Secret == "" {
+		return nil
+	}
+	var id uuid.UUID
+	_ = s.pool.QueryRow(ctx, `SELECT (value->>'dispatcherJobId')::uuid FROM plugin_settings WHERE key='dashboards'`).Scan(&id)
+	if id != uuid.Nil {
+		return nil
+	}
+	body, _ := json.Marshal(map[string]any{"kind": "dashboards.refresh", "schedule": "* * * * *", "payload": map[string]any{}})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimRight(s.cfg.CoreURL, "/")+"/internal/v1/plugins/dashboards/jobs", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("core job create returned HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.ID == uuid.Nil {
+		return fmt.Errorf("core job create: bad answer")
+	}
+	st, _ := s.settings(ctx)
+	raw, _ := json.Marshal(map[string]any{
+		"defaultModel": st.DefaultModel, "availableIntervals": st.AvailableIntervals, "defaultInterval": st.DefaultInterval,
+		"thinkingOff": st.ThinkingOff, "parallelDashboards": st.ParallelDashboards,
+		"dashboardTimeoutMinutes": st.DashboardTimeoutMinutes, "dispatcherJobId": out.ID.String(),
+	})
+	_, _ = s.pool.Exec(ctx, `UPDATE plugin_settings SET value=$2, updated_at=now() WHERE key='dashboards'`, raw)
+	return nil
+}
+
+func (s *Server) syncUpdaterAgent(ctx context.Context, st Settings) error {
+	if s.cfg.CoreURL == "" || s.cfg.Secret == "" || st.DefaultModel == nil {
+		return nil
+	}
+	thinking := ""
+	if st.ThinkingOff {
+		thinking = "off"
+	}
+	body, _ := json.Marshal(map[string]any{
+		"connectionId": st.DefaultModel.ConnectionID, "model": st.DefaultModel.Model,
+		"thinking": thinking, "timeoutSec": st.DashboardTimeoutMinutes * 60,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut,
+		strings.TrimRight(s.cfg.CoreURL, "/")+"/internal/v1/plugins/dashboards/service-agents/dashboards-updater/model", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("core service agent sync returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (s *Server) enqueueDashboard(owner, dashboardID uuid.UUID) error {
+	_, err := s.pool.Exec(context.Background(), `INSERT INTO dashboard_refresh_jobs (owner_id, dashboard_id, kind, due_at)
+		VALUES ($1,$2,'dashboard',now())`, owner, dashboardID)
+	return err
+}
+
+func (s *Server) enqueueVisualization(owner, vizID uuid.UUID) error {
+	var dashID *uuid.UUID
+	if err := s.pool.QueryRow(context.Background(), `SELECT dashboard_id FROM visualizations WHERE id=$1`, vizID).Scan(&dashID); err != nil {
+		return err
+	}
+	_, _ = s.pool.Exec(context.Background(), `UPDATE visualizations SET data_status='generating', updated_at=now() WHERE id=$1`, vizID)
+	s.saveAttempts.Delete(vizID.String())
+	_, err := s.pool.Exec(context.Background(), `INSERT INTO dashboard_refresh_jobs (owner_id, dashboard_id, visualization_id, kind, due_at)
+		VALUES ($1,$2,$3,'visualization',now())`, owner, dashID, vizID)
+	return err
+}
+
+// dispatchDue creates due jobs from schedules, claims up to N jobs and runs
+// them through the dashboards-updater service agent concurrently.
+func (s *Server) dispatchDue(ctx context.Context) error {
+	st, err := s.settings(ctx)
+	if err != nil {
+		return err
+	}
+	if st.DefaultModel == nil {
+		return badCode(http.StatusUnprocessableEntity, "invalid_model", "default model is not configured")
+	}
+	limit := st.ParallelDashboards
+	if limit <= 0 {
+		limit = 10
+	}
+	timeout := time.Duration(st.DashboardTimeoutMinutes) * time.Minute
+	if timeout <= 0 {
+		timeout = 5 * time.Minute
+	}
+	// Schedules due dashboards -> queue rows.
+	rows, err := s.pool.Query(ctx, `SELECT id, owner_id, refresh_interval FROM dashboards WHERE next_refresh_at IS NOT NULL AND next_refresh_at <= now()`)
+	if err == nil {
+		for rows.Next() {
+			var id, owner uuid.UUID
+			var iv string
+			if rows.Scan(&id, &owner, &iv) == nil {
+				archived := false
+				_ = s.pool.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM dashboard_user_state WHERE user_id=$1`, owner).Scan(&archived)
+				if archived {
+					continue
+				}
+				var exists bool
+				_ = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM dashboard_refresh_jobs WHERE dashboard_id=$1 AND state IN ('queued','running'))`, id).Scan(&exists)
+				if !exists {
+					_, _ = s.pool.Exec(ctx, `INSERT INTO dashboard_refresh_jobs (owner_id, dashboard_id, kind, due_at) VALUES ($1,$2,'dashboard',now())`, owner, id)
+				}
+				_ = s.rescheduleDashboard(ctx, Dashboard{ID: id, OwnerID: owner, RefreshInterval: iv})
+			}
+		}
+		rows.Close()
+	}
+	// Claim queued jobs while there is room for running jobs.
+	var jobs []refreshJob
+	err = func() error {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		var running int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM dashboard_refresh_jobs WHERE state='running'`).Scan(&running); err != nil {
+			return err
+		}
+		free := limit - running
+		if free <= 0 {
+			return nil
+		}
+		cur, err := tx.Query(ctx, `SELECT id, owner_id, dashboard_id, visualization_id, kind FROM dashboard_refresh_jobs
+			WHERE state='queued' AND due_at <= now() ORDER BY due_at LIMIT $1 FOR UPDATE SKIP LOCKED`, free)
+		if err != nil {
+			return err
+		}
+		for cur.Next() {
+			var j refreshJob
+			if err := cur.Scan(&j.ID, &j.OwnerID, &j.DashboardID, &j.VisualizationID, &j.Kind); err != nil {
+				cur.Close()
+				return err
+			}
+			jobs = append(jobs, j)
+		}
+		cur.Close()
+		for _, j := range jobs {
+			if _, err := tx.Exec(ctx, `UPDATE dashboard_refresh_jobs SET state='running', started_at=now() WHERE id=$1`, j.ID); err != nil {
+				return err
+			}
+		}
+		return tx.Commit(ctx)
+	}()
+	if err != nil || len(jobs) == 0 {
+		return err
+	}
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		j := j
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.runRefreshJob(ctx, j, timeout)
+		}()
+	}
+	wg.Wait()
+	return nil
+}
+
+func (s *Server) runRefreshJob(ctx context.Context, j refreshJob, timeout time.Duration) {
+	jobCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var errText string
+	var coreRunID *uuid.UUID
+	defer func() {
+		status := "done"
+		var errPtr *string
+		if errText != "" {
+			status = "error"
+			errPtr = &errText
+		}
+		_, _ = s.pool.Exec(context.Background(), `UPDATE dashboard_refresh_jobs SET state=$2, error_text=$3, finished_at=now() WHERE id=$1`, j.ID, status, errPtr)
+	}()
+	// Gather the visualizations and their definitions.
+	var dashTitle string
+	vizs := []Visualization{}
+	if j.DashboardID != nil {
+		_ = s.pool.QueryRow(jobCtx, `SELECT title FROM dashboards WHERE id=$1`, *j.DashboardID).Scan(&dashTitle)
+		if rows, err := s.pool.Query(jobCtx, `SELECT v.id, v.title, v.chart_type, v.dashboard_id, d.title, v.spec,
+			v.layout_x, v.layout_y, v.layout_w, v.layout_h, v.data, v.data_status, v.last_error, v.last_refreshed_at, v.updated_at,
+			v.data_contract, v.data_prompt, v.contract_version, v.prompt_version
+			FROM visualizations v LEFT JOIN dashboards d ON d.id=v.dashboard_id WHERE v.dashboard_id=$1`, *j.DashboardID); err == nil {
+			for rows.Next() {
+				if v, err := scanVisualization(rows); err == nil {
+					vizs = append(vizs, v)
+				}
+			}
+			rows.Close()
+		}
+	} else if j.VisualizationID != nil {
+		if v, _, ok, err := s.getVisualization(jobCtx, j.OwnerID, *j.VisualizationID); err == nil && ok && v != nil {
+			vizs = append(vizs, *v)
+		}
+	}
+	if len(vizs) == 0 {
+		errText = "no visualizations to update"
+		return
+	}
+	for _, v := range vizs {
+		s.saveAttempts.Delete(v.ID.String())
+	}
+	payload := map[string]any{"dashboardId": j.DashboardID, "title": dashTitle, "visualizations": []map[string]any{}}
+	list := payload["visualizations"].([]map[string]any)
+	for _, v := range vizs {
+		list = append(list, map[string]any{
+			"visualizationId": v.ID, "title": v.Title, "chartType": v.ChartType, "spec": v.Spec,
+			"dataContract": v.DataContract, "dataPrompt": v.DataPrompt,
+		})
+	}
+	payload["visualizations"] = list
+	raw, _ := json.Marshal(map[string]any{
+		"agent": "dashboards-updater", "userId": j.OwnerID, "input": payload, "idempotencyKey": j.ID.String(),
+	})
+	base := strings.TrimRight(s.cfg.CoreURL, "/") + "/internal/v1/plugins/dashboards"
+	req, err := http.NewRequestWithContext(jobCtx, http.MethodPost, base+"/agent-runs", bytes.NewReader(raw))
+	if err != nil {
+		errText = err.Error()
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		errText = "core agent-runs: " + err.Error()
+		return
+	}
+	var started struct {
+		RunID uuid.UUID `json:"runId"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&started)
+	resp.Body.Close()
+	if resp.StatusCode >= 400 || started.RunID == uuid.Nil {
+		errText = fmt.Sprintf("core agent-runs returned HTTP %d", resp.StatusCode)
+		return
+	}
+	coreRunID = &started.RunID
+	_, _ = s.pool.Exec(context.Background(), `UPDATE dashboard_refresh_jobs SET core_run_id=$2 WHERE id=$1`, j.ID, started.RunID)
+	status := "queued"
+	for jobCtx.Err() == nil {
+		req, _ := http.NewRequestWithContext(jobCtx, http.MethodGet, base+"/agent-runs/"+started.RunID.String(), nil)
+		req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			break
+		}
+		var out struct {
+			Status  string `json:"status"`
+			Summary string `json:"summary"`
+			Error   string `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		status = out.Status
+		if status == "succeeded" || status == "failed" || status == "cancelled" {
+			if status != "succeeded" {
+				if out.Error != "" {
+					errText = out.Error
+				} else {
+					errText = "dashboards-updater " + status
+				}
+			}
+			break
+		}
+		select {
+		case <-jobCtx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+	if jobCtx.Err() != nil && errText == "" {
+		errText = "dashboard refresh timed out"
+	}
+	for _, v := range vizs {
+		var st string
+		_ = s.pool.QueryRow(context.Background(), `SELECT data_status FROM visualizations WHERE id=$1`, v.ID).Scan(&st)
+		if st != "ready" {
+			if errText == "" {
+				errText = "visualization was not updated by dashboards-updater"
+			}
+			final := "error"
+			if len(v.Data) > 0 && string(v.Data) != "null" {
+				final = "stale"
+			}
+			_, _ = s.pool.Exec(context.Background(), `UPDATE visualizations SET data_status=$2, last_error=$3, updated_at=now() WHERE id=$1`, v.ID, final, errText)
+		}
+		if refreshed, _, ok, _ := s.getVisualization(context.Background(), j.OwnerID, v.ID); ok && refreshed != nil {
+			s.refreshCards(context.Background(), j.OwnerID, refreshed)
+		}
+	}
+	_ = coreRunID
+}
+
+// nextDispatcher runs the wake-up loop of the plugin process.
+func (s *Server) runDispatcherLoop(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		_ = s.ensureDispatcherJob(ctx)
+		// Create the due queue rows even when the core job tick is late.
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// saveUpdaterData validates and stores one visualization payload submitted by dashboards-updater.
+func (s *Server) saveUpdaterData(ctx context.Context, uid uuid.UUID, raw json.RawMessage) (string, bool) {
+	var in struct {
+		VisualizationID string          `json:"visualizationId"`
+		Data            json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil || in.VisualizationID == "" {
+		return "visualizationId and data are required", true
+	}
+	id, err := uuid.Parse(in.VisualizationID)
+	if err != nil {
+		return "visualizationId must be a UUID", true
+	}
+	v, owner, ok, err := s.getVisualization(ctx, uid, id)
+	if err != nil || !ok || v == nil {
+		return "visualization not found", true
+	}
+	if !owner {
+		return "the service agent may only update the owner's visualization", true
+	}
+	if err := validateData(v.DataContract, in.Data); err != nil {
+		n := 1
+		if cur, ok := s.saveAttempts.Load(id.String()); ok {
+			if c, ok := cur.(int); ok {
+				n = c + 1
+			}
+		}
+		s.saveAttempts.Store(id.String(), n)
+		s.recordRun(ctx, v.DashboardID, &id, uid, "generation", n, "failed", "validation_failed", err.Error(), nil, nil)
+		if n >= 3 {
+			_, _ = s.pool.Exec(ctx, `UPDATE visualizations SET data_status=CASE WHEN data IS NULL THEN 'error' ELSE 'stale' END,
+				last_error=$2, updated_at=now() WHERE id=$1`, id, err.Error())
+			return fmt.Sprintf("validation failed (%d/3 attempts, limit reached): %s", n, err.Error()), true
+		}
+		return fmt.Sprintf("validation failed (%d/3): %s", n, err.Error()), true
+	}
+	_, err = s.pool.Exec(ctx, `UPDATE visualizations SET data=$2, data_status='ready', last_error=NULL,
+		last_refreshed_at=now(), updated_at=now() WHERE id=$1`, id, in.Data)
+	if err != nil {
+		return "could not store data", true
+	}
+	s.saveAttempts.Delete(id.String())
+	s.recordRun(ctx, v.DashboardID, &id, uid, "generation", 1, "ok", "", "", nil, nil)
+	if refreshed, _, ok, _ := s.getVisualization(ctx, uid, id); ok && refreshed != nil {
+		s.refreshCards(ctx, uid, refreshed)
+	}
+	return `{"ok":true}`, false
+}

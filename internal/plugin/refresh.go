@@ -80,13 +80,6 @@ func (s *Server) modelChat(ctx context.Context, choice *ModelChoice, system, use
 }
 
 func (s *Server) resolveModel(ctx context.Context, viz *Visualization) (*ModelChoice, error) {
-	if viz.DashboardID != nil {
-		var conn, model *string
-		err := s.pool.QueryRow(ctx, `SELECT model_connection_id::text, model FROM dashboards WHERE id=$1`, *viz.DashboardID).Scan(&conn, &model)
-		if err == nil && conn != nil && model != nil && *conn != "" && *model != "" {
-			return &ModelChoice{ConnectionID: *conn, Model: *model}, nil
-		}
-	}
 	st, err := s.settings(ctx)
 	if err != nil {
 		return nil, err
@@ -351,50 +344,10 @@ func (s *Server) ownerTimezone(ctx context.Context, uid uuid.UUID) string {
 }
 
 func (s *Server) syncCoreJob(ctx context.Context, d *Dashboard) error {
-	if s.cfg.CoreURL == "" || s.cfg.Secret == "" || d == nil {
+	if d == nil {
 		return nil
 	}
-	tz := s.ownerTimezone(ctx, d.OwnerID)
-	body, _ := json.Marshal(map[string]any{
-		"kind":     "dashboards.refresh",
-		"schedule": cronFor(*d, tz),
-		"timezone": tz,
-		"payload":  map[string]any{"dashboardId": d.ID},
-		"userId":   d.OwnerID,
-	})
-	method := http.MethodPost
-	target := strings.TrimRight(s.cfg.CoreURL, "/") + "/internal/v1/plugins/dashboards/jobs"
-	if d != nil {
-		var existing *uuid.UUID
-		_ = s.pool.QueryRow(ctx, `SELECT core_job_id FROM dashboards WHERE id=$1`, d.ID).Scan(&existing)
-		if existing != nil {
-			method = http.MethodPatch
-			target += "/" + existing.String()
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("core job API returned HTTP %d", resp.StatusCode)
-	}
-	if method == http.MethodPost {
-		var out struct {
-			ID uuid.UUID `json:"id"`
-		}
-		if json.NewDecoder(resp.Body).Decode(&out) == nil && out.ID != uuid.Nil {
-			_, _ = s.pool.Exec(ctx, `UPDATE dashboards SET core_job_id=$2 WHERE id=$1`, d.ID, out.ID)
-		}
-	}
-	return nil
+	return s.ensureDispatcherJob(ctx)
 }
 
 func (s *Server) coreDeleteJob(ctx context.Context, jobID uuid.UUID) {

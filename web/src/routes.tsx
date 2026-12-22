@@ -46,6 +46,7 @@ interface DashboardDetail {
 }
 interface Settings {
   defaultModel: ModelChoice | null; availableIntervals: string[]; defaultInterval: string;
+  thinkingOff: boolean; parallelDashboards: number; dashboardTimeoutMinutes: number;
 }
 interface StatsItem {
   userId: string; email: string; dashboards: number; dashboardRuns: number; okRuns: number; failedRuns: number;
@@ -336,8 +337,6 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
   const [settings, setSettings] = useState<Settings | null>(null);
   const [title, setTitle] = useState(detail.dashboard.title);
   const [interval, setIntervalValue] = useState(detail.dashboard.refreshInterval);
-  const [connectionId, setConnectionId] = useState(detail.dashboard.model?.connectionId ?? "");
-  const [model, setModel] = useState(detail.dashboard.model?.model ?? "");
   const [groupId, setGroupId] = useState(detail.dashboard.sharedWithGroup?.id ?? "");
   const [groups, setGroups] = useState<GroupOption[]>([]);
   const [busy, setBusy] = useState(false);
@@ -345,7 +344,7 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
 
   useEffect(() => {
     call<Settings>(ctx, ADMIN_API, "GET", "/settings").then(setSettings).catch(() => {
-      setSettings({ defaultModel: null, availableIntervals: ["1h", "1d", "1w"], defaultInterval: "1d" });
+      setSettings({ defaultModel: null, availableIntervals: ["1h", "1d", "1w"], defaultInterval: "1d", thinkingOff: false, parallelDashboards: 10, dashboardTimeoutMinutes: 5 });
     });
     call<{ items: GroupOption[] }>(ctx, API, "GET", "/groups").then((r) => setGroups(r.items ?? [])).catch(() => undefined);
   }, [ctx]);
@@ -353,11 +352,7 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
   const save = async () => {
     setBusy(true); setErr(null);
     try {
-      const body: Record<string, unknown> = {
-        title,
-        refreshInterval: interval,
-        model: connectionId.trim() && model.trim() ? { connectionId: connectionId.trim(), model: model.trim() } : null,
-      };
+      const body: Record<string, unknown> = { title, refreshInterval: interval };
       await call(ctx, API, "PATCH", `/dashboards/${detail.dashboard.id}`, body);
       await call(ctx, API, "PUT", `/dashboards/${detail.dashboard.id}/share`, { groupId: groupId.trim() || null });
       onSaved();
@@ -375,11 +370,6 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
           <select className="sel" value={interval} onChange={(e) => setIntervalValue(e.target.value as "1h" | "1d" | "1w")}>
             {(settings?.availableIntervals ?? ["1h", "1d", "1w"]).map((iv) => <option key={iv} value={iv}>{t(`dsh.intervals.${iv}`)}</option>)}
           </select>
-        </label>
-        <label className="pd-field"><span>{t("dsh.model")}</span>
-          <input className="inp" placeholder="connectionId" value={connectionId} onChange={(e) => setConnectionId(e.target.value)} />
-          <input className="inp" placeholder="model" value={model} onChange={(e) => setModel(e.target.value)} />
-          <small className="muted">{t("dsh.modelHint")}</small>
         </label>
         <label className="pd-field"><span>{t("dsh.share")}</span>
           {groups.length > 0 ? (
@@ -475,6 +465,13 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
               {settings.availableIntervals.map((iv) => <option key={iv} value={iv}>{t(`dsh.intervals.${iv}`)}</option>)}
             </select>
             <small className="muted">{t("dsh.intervalHint")}</small>
+          </label>
+          <label className="pd-check"><input type="checkbox" checked={settings.thinkingOff} onChange={(e) => setSettings({ ...settings, thinkingOff: e.target.checked })} />{t("dsh.thinkingOff")}</label>
+          <label className="pd-field"><span>{t("dsh.parallel")}</span>
+            <input className="inp" type="number" min={1} max={100} value={settings.parallelDashboards} onChange={(e) => setSettings({ ...settings, parallelDashboards: Number(e.target.value) || 1 })} />
+          </label>
+          <label className="pd-field"><span>{t("dsh.timeout")}</span>
+            <input className="inp" type="number" min={1} max={60} value={settings.dashboardTimeoutMinutes} onChange={(e) => setSettings({ ...settings, dashboardTimeoutMinutes: Number(e.target.value) || 5 })} />
           </label>
           <div className="pd-row">{saved && <span className="pd-badge ok">{t("dsh.saved")}</span>}<button type="button" className="btn primary sm" onClick={() => void save()}>{t("dsh.save")}</button></div>
         </div>

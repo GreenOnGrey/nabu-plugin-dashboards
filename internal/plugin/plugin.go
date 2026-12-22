@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,8 +36,8 @@ func (c Config) Manifest() map[string]any {
 			"cards":         []map[string]any{{"key": "visualization", "export": "./chat-cards"}},
 		},
 		"mcp":           map[string]any{"url": "/mcp"},
-		"jobKinds":      []map[string]any{{"kind": "dashboards.refresh", "timeoutSec": 1800, "maxAttempts": 1}},
-		"serviceAgents": []string{},
+		"jobKinds":      []map[string]any{{"kind": "dashboards.refresh", "timeoutSec": 3900, "maxAttempts": 1}},
+		"serviceAgents": []string{"dashboards-updater"},
 		"lifecycle":     map[string]any{"userData": true},
 		"capabilities":  []string{"models", "mcp"},
 	}
@@ -61,10 +62,11 @@ func Migrate(ctx context.Context, dsn string) error {
 
 // Server owns the plugin HTTP routes and the database pool.
 type Server struct {
-	cfg     Config
-	pool    *pgxpool.Pool
-	jobsOK  atomic.Int64
-	jobsErr atomic.Int64
+	cfg          Config
+	pool         *pgxpool.Pool
+	jobsOK       atomic.Int64
+	jobsErr      atomic.Int64
+	saveAttempts sync.Map // visualization id -> rejected save attempts in the current refresh
 }
 
 // NewServer builds the plugin server for the given configuration and database.
@@ -121,7 +123,9 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := pool.Ping(ctx); err != nil {
 		return fmt.Errorf("postgres: %w", err)
 	}
-	srv := &http.Server{Addr: cfg.Addr, Handler: NewServer(cfg, pool).Handler(), ReadHeaderTimeout: 10 * time.Second}
+	server := NewServer(cfg, pool)
+	go server.runDispatcherLoop(ctx)
+	srv := &http.Server{Addr: cfg.Addr, Handler: server.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

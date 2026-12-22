@@ -88,6 +88,9 @@
     },
     "noData": "No data",
     "generating": "Generating data…",
-    "notShared": "Not shared"
+    "notShared": "Not shared",
+    "thinkingOff": "Disable reasoning (thinking off)",
+    "parallel": "Parallel dashboard refreshes",
+    "timeout": "Timeout per dashboard, minutes"
   }
 }

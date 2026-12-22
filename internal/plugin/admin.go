@@ -94,6 +94,36 @@ func (s *Server) registerAdminRoutes(r chi.Router) {
 			}
 			st.DefaultInterval = iv
 		}
+		if raw, ok := body["thinkingOff"]; ok {
+			if json.Unmarshal(raw, &st.ThinkingOff) != nil {
+				writeErr(w, badCode(http.StatusUnprocessableEntity, "invalid_thinking_off", "thinkingOff must be boolean"))
+				return
+			}
+		}
+		if raw, ok := body["parallelDashboards"]; ok {
+			var n int
+			if json.Unmarshal(raw, &n) != nil || n < 1 || n > 100 {
+				writeErr(w, badCode(http.StatusUnprocessableEntity, "invalid_parallel", "parallelDashboards is between 1 and 100"))
+				return
+			}
+			st.ParallelDashboards = n
+		}
+		if raw, ok := body["dashboardTimeoutMinutes"]; ok {
+			var n int
+			if json.Unmarshal(raw, &n) != nil || n < 1 || n > 60 {
+				writeErr(w, badCode(http.StatusUnprocessableEntity, "invalid_timeout", "dashboardTimeoutMinutes is between 1 and 60"))
+				return
+			}
+			st.DashboardTimeoutMinutes = n
+		}
+		if st.DefaultModel == nil {
+			writeErr(w, badCode(http.StatusUnprocessableEntity, "invalid_model", "defaultModel is required"))
+			return
+		}
+		if err := s.syncUpdaterAgent(r.Context(), st); err != nil {
+			writeErr(w, err)
+			return
+		}
 		if err := s.saveSettings(r.Context(), st); err != nil {
 			writeErr(w, err)
 			return
@@ -113,7 +143,7 @@ func (s *Server) registerAdminRoutes(r chi.Router) {
 			for _, c := range list {
 				_, _ = s.pool.Exec(r.Context(), `UPDATE dashboards SET refresh_interval=$2, updated_at=now() WHERE id=$1`, c.id, st.DefaultInterval)
 				if d, _, _, err := s.getDashboard(r.Context(), c.owner, c.id); err == nil {
-					_ = s.syncCoreJob(r.Context(), d)
+					_ = s.rescheduleDashboard(r.Context(), *d)
 				}
 			}
 		}

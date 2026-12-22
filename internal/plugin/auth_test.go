@@ -34,7 +34,7 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("admin sections: %+v", admin)
 	}
 	kinds := m["jobKinds"].([]map[string]any)
-	if len(kinds) != 1 || kinds[0]["kind"] != "dashboards.refresh" || kinds[0]["timeoutSec"] != 1800 || kinds[0]["maxAttempts"] != 1 {
+	if len(kinds) != 1 || kinds[0]["kind"] != "dashboards.refresh" || kinds[0]["timeoutSec"] != 3900 || kinds[0]["maxAttempts"] != 1 {
 		t.Fatalf("job kinds: %+v", kinds)
 	}
 	lifecycle, _ := m["lifecycle"].(map[string]any)
@@ -45,7 +45,7 @@ func TestManifest(t *testing.T) {
 	if mcp["url"] != "/mcp" {
 		t.Fatalf("mcp: %+v", mcp)
 	}
-	if agents := m["serviceAgents"].([]string); len(agents) != 0 {
+	if agents := m["serviceAgents"].([]string); len(agents) != 1 || agents[0] != "dashboards-updater" {
 		t.Fatalf("service agents: %+v", agents)
 	}
 }

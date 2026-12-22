@@ -97,7 +97,18 @@ func (s *Server) MCPHTTP(w http.ResponseWriter, r *http.Request) {
 			"serverInfo":      map[string]any{"name": "nabu-plugin-dashboards", "version": versionOr(s.cfg.Version)},
 		}
 	case "tools/list":
-		result = map[string]any{"tools": dashboardToolDefs()}
+		if hasScope(r.Context(), "service") {
+			result = map[string]any{"tools": []map[string]any{{
+				"name": "dashboard_data_save", "readOnlyHint": false,
+				"description": "Validate and save the JSON data for one dashboard visualization. On a contract error the call is rejected with details; fix the data and call again (at most 3 rejections per chart).",
+				"inputSchema": mcpSchema(map[string]any{
+					"visualizationId": map[string]any{"type": "string"},
+					"data":            map[string]any{"description": "JSON data matching the visualization dataContract"},
+				}, "visualizationId", "data"),
+			}}}
+		} else {
+			result = map[string]any{"tools": dashboardToolDefs()}
+		}
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -131,6 +142,12 @@ func (s *Server) callDashboardTool(r *http.Request, name string, args json.RawMe
 	uid, err := currentUser(ctx)
 	if err != nil {
 		return "user is required", true
+	}
+	if hasScope(ctx, "service") {
+		if name != "dashboard_data_save" {
+			return "tool is not available to the dashboards-updater service agent", true
+		}
+		return s.saveUpdaterData(ctx, uid, args)
 	}
 	// refresh/generation runs are read-only for dashboard mutations.
 	for _, scope := range func() []string {
@@ -386,3 +403,16 @@ func (s *Server) callDashboardTool(r *http.Request, name string, args json.RawMe
 }
 
 var _ = fmt.Sprintf
+
+func hasScope(ctx context.Context, scope string) bool {
+	c := claimsFrom(ctx)
+	if c == nil {
+		return false
+	}
+	for _, s := range c.Scope {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
