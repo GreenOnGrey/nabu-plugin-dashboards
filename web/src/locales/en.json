@@ -93,6 +93,7 @@
     "notShared": "Not shared",
     "thinkingOff": "Disable reasoning (thinking off)",
     "parallel": "Parallel dashboard refreshes",
-    "timeout": "Timeout per dashboard, minutes"
+    "timeout": "Timeout per dashboard, minutes",
+    "chatError": "The agent could not answer."
   }
 }

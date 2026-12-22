@@ -165,7 +165,6 @@ func applyLifecycle(ctx context.Context, tx pgx.Tx, in lifecycleEvent) error {
 			return err
 		}
 		for _, q := range []string{
-			`DELETE FROM dashboard_messages WHERE user_id=$1`,
 			`DELETE FROM dashboard_chats WHERE user_id=$1`,
 			`DELETE FROM dashboard_refresh_runs WHERE owner_id=$1`,
 			`DELETE FROM dashboard_shares WHERE dashboard_id IN (SELECT id FROM dashboards WHERE owner_id=$1)`,
