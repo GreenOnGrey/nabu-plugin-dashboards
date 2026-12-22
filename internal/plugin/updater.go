@@ -161,9 +161,6 @@ func (s *Server) dispatchDue(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if st.DefaultModel == nil {
-		return badCode(http.StatusUnprocessableEntity, "invalid_model", "default model is not configured")
-	}
 	limit := st.ParallelDashboards
 	if limit <= 0 {
 		limit = 10
@@ -202,6 +199,16 @@ func (s *Server) dispatchDue(ctx context.Context) error {
 			return err
 		}
 		defer tx.Rollback(ctx)
+		var due int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM dashboard_refresh_jobs WHERE state='queued' AND due_at <= now()`).Scan(&due); err != nil {
+			return err
+		}
+		if due == 0 {
+			return nil
+		}
+		if st.DefaultModel == nil {
+			return badCode(http.StatusUnprocessableEntity, "invalid_model", "default model is not configured")
+		}
 		var running int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM dashboard_refresh_jobs WHERE state='running'`).Scan(&running); err != nil {
 			return err
