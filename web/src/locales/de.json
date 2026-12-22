@@ -97,6 +97,8 @@
     "deleteConfirm": "Dashboard löschen? Seine Visualisierungen bleiben separat verfügbar.",
     "edit": "Dashboard bearbeiten",
     "editDone": "Bearbeitung beenden",
-    "deleted": "Visualisierung gelöscht"
+    "deleted": "Visualisierung gelöscht",
+    "deleteVisualization": "Diagramm löschen?",
+    "deleteVisualizationConfirm": "Diagramm „{title}“ löschen? Diese Aktion kann nicht rückgängig gemacht werden."
   }
 }

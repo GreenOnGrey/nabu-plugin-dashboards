@@ -161,6 +161,8 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   const [editMode, setEditMode] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
   const [fullId, setFullId] = useState<string | null>(null);
+  const [deleteViz, setDeleteViz] = useState<Visualization | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [refreshingDashboard, setRefreshingDashboard] = useState<"idle" | "starting" | "running">("idle");
   const [busyCards, setBusyCards] = useState<Record<string, boolean>>({});
   const savingLayoutRef = useRef(false);
@@ -206,7 +208,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   }, [ctx]);
 
   useEffect(() => { void loadList(); }, [loadList]);
-  useEffect(() => { setEditMode(false); setFullId(null); setRefreshingDashboard("idle"); setBusyCards({}); if (selected) void loadDetail(selected); else setDetail(null); }, [selected, loadDetail]);
+  useEffect(() => { setEditMode(false); setFullId(null); setDeleteViz(null); setRefreshingDashboard("idle"); setBusyCards({}); if (selected) void loadDetail(selected); else setDetail(null); }, [selected, loadDetail]);
   useEffect(() => {
     if (!selected) return;
     const timer = setInterval(() => { void loadDetail(selected); }, 4000);
@@ -297,10 +299,13 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
 
   const removeVisualization = async (vizID: string) => {
     if (!selected) return;
+    setDeleteBusy(true);
     try {
       await call(ctx, API, "DELETE", `/visualizations/${vizID}`);
       await loadDetail(selected);
+      setDeleteViz(null);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setDeleteBusy(false); }
   };
 
   const patchAgent = useCallback(async (body: { name?: string; tone?: string; model?: { connectionId: string; model: string } | null }) => {
@@ -461,7 +466,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
                             {detail.permissions.canEdit && <IconButton name="refresh" label={t("dsh.refresh")} busy={busy} disabled={busy} onClick={() => void refreshVisualization(v.id)} />}
                             <IconButton name="expand" label={t("dsh.open")} onClick={() => setFullId(v.id)} />
                             {editMode && detail.permissions.canEdit && (
-                              <IconButton name="trash" label={t("dsh.delete")} danger onClick={() => { void removeVisualization(v.id); }} />
+                              <IconButton name="trash" label={t("dsh.delete")} danger onClick={() => setDeleteViz(v)} />
                             )}
                           </span>
                         </div>
@@ -481,6 +486,21 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
           </>
         )}
       </section>
+
+      {deleteViz && (
+        <div className="pd-modal-bg" role="dialog" aria-modal="true" onClick={() => { if (!deleteBusy) setDeleteViz(null); }}>
+          <div className="pd-modal pd-delete-modal" onClick={(e) => e.stopPropagation()}>
+            <header className="pd-head">
+              <h2>{t("dsh.deleteVisualization")}</h2>
+            </header>
+            <p className="small">{t("dsh.deleteVisualizationConfirm", { title: deleteViz.title })}</p>
+            <div className="pd-modal-actions">
+              <button type="button" className="btn sm" disabled={deleteBusy} onClick={() => setDeleteViz(null)}>{t("dsh.cancel")}</button>
+              <button type="button" className="btn danger-fill sm" disabled={deleteBusy} onClick={() => void removeVisualization(deleteViz.id)}>{t("dsh.delete")}</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {detail && (
         <ChatPanel

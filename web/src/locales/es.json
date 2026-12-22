@@ -97,6 +97,8 @@
     "deleteConfirm": "¿Eliminar el panel? Sus visualizaciones seguirán disponibles por separado.",
     "edit": "Editar panel",
     "editDone": "Terminar edición",
-    "deleted": "Visualización eliminada"
+    "deleted": "Visualización eliminada",
+    "deleteVisualization": "¿Eliminar gráfico?",
+    "deleteVisualizationConfirm": "¿Eliminar el gráfico «{title}»? Esta acción no se puede deshacer."
   }
 }

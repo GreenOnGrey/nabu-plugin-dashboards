@@ -97,6 +97,8 @@
     "deleteConfirm": "Delete dashboard? Its visualizations will remain available separately.",
     "edit": "Edit dashboard",
     "editDone": "Done editing",
-    "deleted": "Visualization deleted"
+    "deleted": "Visualization deleted",
+    "deleteVisualization": "Delete chart?",
+    "deleteVisualizationConfirm": "Delete chart “{title}”? This action cannot be undone."
   }
 }
