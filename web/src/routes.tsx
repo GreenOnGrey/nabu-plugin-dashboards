@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { i18n as I18n } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Icon, Empty, DatavizChart, DashboardGrid, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
+import { ChatLayout } from "@green-on-grey/ui-kit/chat";
 import en from "./locales/en.json";
 import ru from "./locales/ru.json";
 import de from "./locales/de.json";
@@ -116,6 +117,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sideOpen, setSideOpen] = useState(false);
   const [full, setFull] = useState<Visualization | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -204,31 +206,44 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     finally { setChatBusy(false); }
   };
 
-  if (loading) return <main className="page plugin-dashboards-page"><Empty icon="chart" title={t("dsh.title")}>{t("dsh.loading")}</Empty></main>;
-  if (error && !list.length) return <main className="page plugin-dashboards-page"><Empty icon="alert" title={t("dsh.title")}>{error}</Empty></main>;
+  if (loading) return <div className="plugin-dashboards-page pd-full"><Empty icon="chart" title={t("dsh.title")}>{t("dsh.loading")}</Empty></div>;
+  if (error && !list.length) return <div className="plugin-dashboards-page pd-full"><Empty icon="alert" title={t("dsh.title")}>{error}</Empty></div>;
+
+  const sideToggle = (
+    <button type="button" className="iconbtn pd-side-btn" onClick={() => setSideOpen(true)} aria-label={t("dsh.dashboards")} title={t("dsh.dashboards")}>
+      <Icon name="msg2" size={16} />
+    </button>
+  );
 
   return (
-    <main className="page plugin-dashboards-page pd-layout">
-      <aside className="pd-side">
-        <div className="pd-side-head"><b>{t("dsh.dashboards")}</b></div>
-        <button type="button" className="btn primary sm" onClick={() => void createDashboard()}>{t("dsh.new")}</button>
-        <div className="pd-list">
-          {list.map((d) => (
-            <button key={d.id} type="button" className={`pd-item${selected === d.id ? " on" : ""}`} onClick={() => setSelected(d.id)}>
-              <Icon name="chart" size={15} />
-              <span><b>{d.title}</b><small>{d.sharedWithGroup ? t("dsh.shared") : statusLabel(t, d.status)}</small></span>
-            </button>
-          ))}
-          {!list.length && <div className="muted small">{t("dsh.emptyList")}</div>}
-        </div>
-      </aside>
+    <ChatLayout>
+      <nav className={`nb-side${sideOpen ? " open" : ""}`} aria-label={t("dsh.dashboards")}>
+        <button type="button" className="btn sm" style={{ width: "100%", justifyContent: "center" }} onClick={() => void createDashboard()}>
+          <Icon name="plus" size={15} />{t("dsh.new")}
+        </button>
+        <div className="h">{t("dsh.dashboards")}</div>
+        {list.map((d) => (
+          <button key={d.id} type="button" className={`it${selected === d.id ? " on" : ""}`}
+            onClick={() => { setSelected(d.id); setSideOpen(false); }} aria-current={selected === d.id}>
+            <Icon name="chart" size={16} />
+            <span className="nm">{d.title}</span>
+            <span className="sub">{d.sharedWithGroup ? t("dsh.shared") : statusLabel(t, d.status)}</span>
+          </button>
+        ))}
+        {!list.length && <div className="small muted" style={{ padding: "0 10px" }}>{t("dsh.emptyList")}</div>}
+      </nav>
+      {sideOpen && <button type="button" className="nb-scrim" aria-label={t("dsh.close")} onClick={() => setSideOpen(false)} />}
 
       <section className="pd-main">
         {!detail ? (
-          <Empty icon="chart" title={t("dsh.title")}>{t("dsh.empty")}</Empty>
+          <>
+            <header className="pd-head">{sideToggle}</header>
+            <Empty icon="chart" title={t("dsh.title")}>{t("dsh.empty")}</Empty>
+          </>
         ) : (
           <>
             <header className="pd-head">
+              {sideToggle}
               <h2>{detail.dashboard.title}</h2>
               <span className={`pd-badge ${detail.dashboard.status}`}>{statusLabel(t, detail.dashboard.status)}</span>
               <span style={{ flex: 1 }} />
@@ -328,7 +343,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
           </div>
         </div>
       )}
-    </main>
+    </ChatLayout>
   );
 }
 
@@ -422,7 +437,7 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
   };
 
-  if (!settings) return <main className="page plugin-dashboards-page"><Empty icon="chart" title={t("dsh.adminTitle")}>{err || t("dsh.loading")}</Empty></main>;
+  if (!settings) return <div className="plugin-dashboards-page"><Empty icon="chart" title={t("dsh.adminTitle")}>{err || t("dsh.loading")}</Empty></div>;
   const modelOptions = connections.filter((c) => c.enabled !== false).flatMap((c) => (c.models ?? []).map((m) => ({ value: `${c.id}|${m.id}`, label: `${c.name} · ${m.name || m.id}` })));
   const modelValue = settings.defaultModel ? `${settings.defaultModel.connectionId}|${settings.defaultModel.model}` : "";
   const patchModel = (v: string) => {
@@ -431,7 +446,7 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
   };
 
   return (
-    <main className="page plugin-dashboards-page">
+    <div className="plugin-dashboards-page">
       <h1>{t("dsh.adminTitle")}</h1>
       <div className="mtabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === "settings"} onClick={() => setTab("settings")}>{t("dsh.tabs.settings")}</button>
@@ -537,7 +552,7 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
           )}
         </>
       )}
-    </main>
+    </div>
   );
 }
 
