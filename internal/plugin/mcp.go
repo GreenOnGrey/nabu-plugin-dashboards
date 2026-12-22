@@ -41,7 +41,7 @@ func dashboardToolDefs() []map[string]any {
 		{"name": "dashboard_delete", "description": "Delete a dashboard; its visualizations become standalone.", "inputSchema": mcpSchema(map[string]any{"dashboardId": map[string]any{"type": "string"}}, "dashboardId")},
 		{"name": "dashboard_visualization_create", "description": "Create a dataviz visualization (chart or KPI) with chartType, spec, JSON Schema dataContract and dataPrompt. Starts background data generation. Optionally attach to a dashboard.", "inputSchema": mcpSchema(map[string]any{
 			"title":        map[string]any{"type": "string"},
-			"chartType":    map[string]any{"type": "string", "enum": []string{"bar", "stacked_bar", "line", "area", "pie", "scatter", "kpi", "candlestick", "waterfall"}},
+			"chartType":    map[string]any{"type": "string", "enum": []string{"bar", "stacked_bar", "percent_stacked_bar", "line", "area", "stacked_area", "pie", "scatter", "kpi", "candlestick", "waterfall"}},
 			"spec":         map[string]any{"type": "object"},
 			"dataContract": map[string]any{"type": "object"},
 			"dataPrompt":   map[string]any{"type": "string"},
