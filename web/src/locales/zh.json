@@ -94,6 +94,7 @@
     "thinkingOff": "Disable reasoning (thinking off)",
     "parallel": "Parallel dashboard refreshes",
     "timeout": "Timeout per dashboard, minutes",
-    "chatError": "代理无法回答。"
+    "chatError": "代理无法回答。",
+    "deleteConfirm": "删除仪表板？其可视化内容将单独保留。"
   }
 }

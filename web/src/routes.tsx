@@ -164,7 +164,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     try {
       const r = await call<{ items: Dashboard[] }>(ctx, API, "GET", "/dashboards");
       setList(r.items ?? []);
-      setSelected((cur) => cur ?? r.items?.[0]?.id ?? null);
+      setSelected((cur) => (cur && r.items?.some((d) => d.id === cur) ? cur : r.items?.[0]?.id ?? null));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -453,7 +453,8 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
 
       {settingsOpen && detail && (
         <DashboardSettings ctx={ctx} detail={detail} onClose={() => setSettingsOpen(false)}
-          onSaved={() => { setSettingsOpen(false); void loadList(); void loadDetail(detail.dashboard.id); }} />
+          onSaved={() => { setSettingsOpen(false); void loadList(); void loadDetail(detail.dashboard.id); }}
+          onDeleted={() => { setSettingsOpen(false); setDetail(null); setSelected(null); void loadList(); }} />
       )}
       {full && (
         <div className="pd-modal-bg" role="dialog" aria-modal="true" onClick={() => setFull(null)}>
@@ -481,7 +482,9 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   );
 }
 
-function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostContext; detail: DashboardDetail; onClose: () => void; onSaved: () => void }) {
+function DashboardSettings({ ctx, detail, onClose, onSaved, onDeleted }: {
+  ctx: PluginHostContext; detail: DashboardDetail; onClose: () => void; onSaved: () => void; onDeleted: () => void;
+}) {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [title, setTitle] = useState(detail.dashboard.title);
@@ -490,6 +493,7 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
   const [groups, setGroups] = useState<GroupOption[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     call<Settings>(ctx, ADMIN_API, "GET", "/settings").then(setSettings).catch(() => {
@@ -509,6 +513,17 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
     finally { setBusy(false); }
   };
 
+  const remove = async () => {
+    setBusy(true); setErr(null);
+    try {
+      await call(ctx, API, "DELETE", `/dashboards/${detail.dashboard.id}`);
+      onDeleted();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="pd-modal-bg" role="dialog" aria-modal="true" onClick={onClose}>
       <div className="pd-modal pd-settings" onClick={(e) => e.stopPropagation()}>
@@ -521,17 +536,24 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
           </select>
         </label>
         <label className="pd-field"><span>{t("dsh.share")}</span>
-          {groups.length > 0 ? (
-            <select className="sel" value={groupId} onChange={(e) => setGroupId(e.target.value)}>
-              <option value="">{t("dsh.notShared")}</option>
-              {groups.map((g) => <option key={g.id} value={g.id}>{g.title || g.id}</option>)}
-            </select>
-          ) : (
-            <input className="inp" placeholder={t("dsh.groupPlaceholder")} value={groupId} onChange={(e) => setGroupId(e.target.value)} />
-          )}
+          <select className="sel" value={groupId} onChange={(e) => setGroupId(e.target.value)}>
+            <option value="">{t("dsh.notShared")}</option>
+            {groups.map((g) => <option key={g.id} value={g.id}>{g.title || g.id}</option>)}
+          </select>
           <small className="muted">{t("dsh.shareHint")}</small>
         </label>
-        <div className="pd-modal-actions">
+        {confirmDelete && (
+          <div className="pd-confirm" role="alertdialog" aria-label={t("dsh.deleteConfirm")}>
+            <div>{t("dsh.deleteConfirm")}</div>
+            <div className="pd-modal-actions">
+              <button type="button" className="btn sm" disabled={busy} onClick={() => setConfirmDelete(false)}>{t("dsh.cancel")}</button>
+              <button type="button" className="btn danger-fill sm" disabled={busy} onClick={() => void remove()}>{t("dsh.delete")}</button>
+            </div>
+          </div>
+        )}
+        <div className="pd-settings-actions">
+          <button type="button" className="btn danger sm pd-delete-btn" disabled={busy} onClick={() => setConfirmDelete(true)}>{t("dsh.delete")}</button>
+          <span className="pd-grow" />
           <button type="button" className="btn sm" onClick={onClose}>{t("dsh.cancel")}</button>
           <button type="button" className="btn primary sm" disabled={busy} onClick={() => void save()}>{t("dsh.save")}</button>
         </div>
