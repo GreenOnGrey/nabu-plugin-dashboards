@@ -22,7 +22,7 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("manifest identity: %+v", m)
 	}
 	ui, _ := m["ui"].(map[string]any)
-	if ui["entry"] != "/plugins/dashboards/ui/remoteEntry.js" || ui["uiKit"] != "1.32.0" {
+	if ui["entry"] != "/plugins/dashboards/ui/remoteEntry.js" || ui["uiKit"] != "1.34.0" {
 		t.Fatalf("ui manifest: %+v", ui)
 	}
 	sections := ui["sections"].([]map[string]any)

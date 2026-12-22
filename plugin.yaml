@@ -1,17 +1,19 @@
 id: dashboards
 name: Dashboards
-version: 0.3.0
+version: 0.4.0
 apiVersion: "1"
 ui:
   entry: /plugins/dashboards/ui/remoteEntry.js
-  uiKit: 1.31.0
+  uiKit: 1.34.0
   sections:
     - { key: dashboards, labelKey: nav.dashboards, icon: chart, order: 50 }
   adminSections:
     - { key: dashboards-admin, labelKey: admin.dashboards.title, icon: chart }
+  cards:
+    - { key: visualization, export: ./chat-cards }
 mcp: { url: /mcp }
 jobKinds:
-  - { kind: dashboards.refresh, timeoutSec: 1800, maxAttempts: 1 }
-serviceAgents: []
+  - { kind: dashboards.refresh, timeoutSec: 3900, maxAttempts: 1 }
+serviceAgents: [dashboards-updater]
 lifecycle: { userData: true }
 capabilities: [models, mcp]
