@@ -362,12 +362,15 @@ func (s *Server) callDashboardTool(r *http.Request, name string, args json.RawMe
 			if err != nil {
 				return "invalid visualizationId", true
 			}
-			_, owner, ok, err := s.getVisualization(ctx, uid, id)
+			v, owner, ok, err := s.getVisualization(ctx, uid, id)
 			if err != nil || !ok {
 				return "visualization not found", true
 			}
 			if !owner {
 				return "only the owner can refresh", true
+			}
+			if v.DashboardID == nil {
+				return "standalone visualization data is generated once and cannot be refreshed", true
 			}
 			go s.generateVisualization(context.Background(), uid, id, "manual_visualization")
 			return `{"status":"running"}`, false

@@ -1,7 +1,7 @@
 {
   "dsh": {
     "title": "Dashboards",
-    "loading": "Loading…",
+    "loading": "加载中…",
     "dashboards": "Dashboards",
     "new": "New dashboard",
     "newTitle": "New dashboard",
@@ -96,6 +96,7 @@
     "chatError": "代理无法回答。",
     "deleteConfirm": "删除仪表板？其可视化内容将单独保留。",
     "edit": "编辑仪表板",
-    "editDone": "完成编辑"
+    "editDone": "完成编辑",
+    "deleted": "可视化已删除"
   }
 }

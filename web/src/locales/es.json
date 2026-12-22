@@ -1,7 +1,7 @@
 {
   "dsh": {
     "title": "Dashboards",
-    "loading": "Loading…",
+    "loading": "Cargando…",
     "dashboards": "Dashboards",
     "new": "New dashboard",
     "newTitle": "New dashboard",
@@ -96,6 +96,7 @@
     "chatError": "El agente no pudo responder.",
     "deleteConfirm": "¿Eliminar el panel? Sus visualizaciones seguirán disponibles por separado.",
     "edit": "Editar panel",
-    "editDone": "Terminar edición"
+    "editDone": "Terminar edición",
+    "deleted": "Visualización eliminada"
   }
 }

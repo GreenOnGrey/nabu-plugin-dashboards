@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -234,9 +235,10 @@ func (s *Server) dashboardStatus(ctx context.Context, id uuid.UUID) (string, str
 	var errText *string
 	err := s.pool.QueryRow(ctx, `SELECT
 		CASE WHEN count(*) FILTER (WHERE data_status='error') > 0 THEN 'error'
-		     WHEN count(*) FILTER (WHERE data_status IN ('generating','stale')) > 0 THEN 'warning'
+		     WHEN count(*) FILTER (WHERE data_status='stale') > 0 THEN 'warning'
 		     WHEN count(*) = 0 THEN 'empty' ELSE 'ok' END,
-		(SELECT last_error FROM visualizations v2 WHERE v2.dashboard_id=$1 AND v2.last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1)
+		(SELECT last_error FROM visualizations v2 WHERE v2.dashboard_id=$1 AND v2.data_status IN ('error','stale')
+			AND v2.last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1)
 		FROM visualizations WHERE dashboard_id=$1`, id).Scan(&status, &errText)
 	if err != nil {
 		return "ok", ""
@@ -889,7 +891,12 @@ func (s *Server) createVisualization(ctx context.Context, uid uuid.UUID, in stru
 	if err != nil {
 		return nil, err
 	}
-	_ = s.enqueueVisualization(uid, id)
+	if err := s.enqueueVisualization(uid, id); err != nil {
+		msg := "could not queue generation: " + err.Error()
+		_, _ = s.pool.Exec(ctx, `UPDATE visualizations SET data_status='error', last_error=$2, updated_at=now() WHERE id=$1`, id, msg)
+	} else {
+		s.kickDispatch()
+	}
 	v, _, _, err := s.getVisualization(ctx, uid, id)
 	return v, err
 }
@@ -965,7 +972,12 @@ func (s *Server) updateVisualization(ctx context.Context, uid, id uuid.UUID, bod
 		return nil, err
 	}
 	if contractChanged || promptChanged {
-		_ = s.enqueueVisualization(uid, id)
+		if err := s.enqueueVisualization(uid, id); err != nil {
+			msg := "could not queue generation: " + err.Error()
+			_, _ = s.pool.Exec(ctx, `UPDATE visualizations SET data_status='error', last_error=$2, updated_at=now() WHERE id=$1`, id, msg)
+		} else {
+			s.kickDispatch()
+		}
 	}
 	out, _, _, err := s.getVisualization(ctx, uid, id)
 	return out, err
@@ -996,8 +1008,14 @@ func (s *Server) deleteVisualization(ctx context.Context, uid, id uuid.UUID) err
 	}
 	_, err = s.pool.Exec(ctx, `DELETE FROM visualizations WHERE id=$1`, id)
 	if err == nil {
+		payload := map[string]any{"visualizationId": id, "title": title, "deleted": true, "dataStatus": "error", "finalized": true}
 		for _, conv := range convs {
-			_, _ = s.upsertCard(ctx, uid, conv, id, map[string]any{"visualizationId": id, "title": title, "deleted": true})
+			if _, err := s.upsertCard(ctx, uid, conv, id, payload, true); err != nil {
+				slog.WarnContext(ctx, "update deleted dashboard card", "visualization", id, "err", err)
+			}
+		}
+		if len(convs) == 0 {
+			_, _ = s.upsertCard(ctx, uid, uuid.Nil, id, payload, true)
 		}
 	}
 	return err
@@ -1255,11 +1273,7 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 		if err := s.enqueueDashboard(uid, id); err != nil {
 			return err
 		}
-		go func() {
-			if err := s.dispatchDue(context.Background()); err != nil {
-				s.failQueuedJobs(err.Error())
-			}
-		}()
+		s.kickDispatch()
 		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "running"})
 		return nil
 	}))
@@ -1394,21 +1408,20 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 		if err != nil {
 			return badCode(http.StatusNotFound, "visualization_not_found", "visualization not found")
 		}
-		_, owner, ok, err := s.getVisualization(r.Context(), uid, id)
+		v, owner, ok, err := s.getVisualization(r.Context(), uid, id)
 		if err != nil || !ok {
 			return badCode(http.StatusNotFound, "visualization_not_found", "visualization not found")
 		}
 		if !owner {
 			return badCode(http.StatusForbidden, "dashboard_read_only", "only the owner can refresh")
 		}
+		if v.DashboardID == nil {
+			return badCode(http.StatusConflict, "visualization_frozen", "standalone visualization data is generated once")
+		}
 		if err := s.enqueueVisualization(uid, id); err != nil {
 			return err
 		}
-		go func() {
-			if err := s.dispatchDue(context.Background()); err != nil {
-				s.failQueuedJobs(err.Error())
-			}
-		}()
+		s.kickDispatch()
 		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "running"})
 		return nil
 	}))

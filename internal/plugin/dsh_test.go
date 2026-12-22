@@ -464,4 +464,7 @@ func TestCreateVisualizationLayoutAndDashboardRefreshStatus(t *testing.T) {
 	if dataStatus != "generating" || !hasData {
 		t.Fatalf("after enqueue: status=%q hasData=%v, want generating with data kept", dataStatus, hasData)
 	}
+	if status, errText := s.dashboardStatus(ctx, dashboardID); status != "ok" || errText != "" {
+		t.Fatalf("dashboard status while generating = %q (%q), want ok without error", status, errText)
+	}
 }

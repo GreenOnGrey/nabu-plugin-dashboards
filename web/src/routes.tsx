@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { i18n as I18n } from "i18next";
 import { useTranslation } from "react-i18next";
-import { Icon, Empty, DatavizChart, DashboardGrid, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
+import { Icon, Empty, DatavizChart, DashboardGrid, Select, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
 import { ChatLayout, ChatPanel, type ChatMessage as KitChatMessage } from "@green-on-grey/ui-kit/chat";
 import en from "./locales/en.json";
 import ru from "./locales/ru.json";
@@ -114,9 +114,12 @@ async function call<T>(ctx: PluginHostContext, base: string, method: string, pat
   return data as T;
 }
 
-function IconButton({ name, label, onClick, disabled, active, busy }: { name: string; label: string; onClick: () => void; disabled?: boolean; active?: boolean; busy?: boolean }) {
+function IconButton({ name, label, onClick, disabled, active, busy, danger }: { name: string; label: string; onClick: () => void; disabled?: boolean; active?: boolean; busy?: boolean; danger?: boolean }) {
   return (
-    <button type="button" className={`btn sm pd-iconbtn${active ? " on" : ""}`} aria-label={label} title={label} onClick={onClick} disabled={disabled}>
+    <button type="button" className={`btn sm pd-iconbtn${active ? " on" : ""}${danger ? " pd-danger" : ""}`}
+      aria-label={label} title={label} onClick={onClick} disabled={disabled}
+      onPointerDown={(e) => { if (danger) e.stopPropagation(); }}
+      onMouseDown={(e) => { if (danger) e.stopPropagation(); }}>
       <Icon name={name as never} size={15} className={busy ? "pd-spin" : ""} />
     </button>
   );
@@ -135,13 +138,13 @@ function statusLabel(t: (k: string) => string, status: string): string {
 function DataChart({ v, height = 220, fill }: { v: Visualization; height?: number; fill?: boolean }) {
   const { t } = useTranslation();
   const data = v.data;
-  // Old data stays on screen while a refresh is running; the card shows a spinner over it.
+  // Old data stays on screen while a refresh is running; the refresh icon shows progress.
   const hasData = !!data && (
     !!data.labels?.length || !!data.series?.length || data.value !== undefined ||
     !!((data as { kpis?: unknown[] }).kpis?.length)
   );
   if (!hasData) {
-    if (v.dataStatus === "generating") return <div className="pd-placeholder">{t("dsh.generating")}</div>;
+    if (v.dataStatus === "generating") return <div className="pd-placeholder">{t("dsh.loading")}</div>;
     return <div className="pd-placeholder">{v.lastError || t("dsh.noData")}</div>;
   }
   return <DatavizChart type={v.chartType as DatavizType} spec={v.spec} data={data} height={height} fill={fill} ariaLabel={v.title} />;
@@ -419,7 +422,9 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
             <header className="pd-head">
               {sideToggle}
               <h2>{detail.dashboard.title}</h2>
-              <span className={`pd-badge ${detail.dashboard.status}`}>{statusLabel(t, detail.dashboard.status)}</span>
+              {detail.dashboard.status && detail.dashboard.status !== "generating" && (
+                <span className={`pd-badge ${detail.dashboard.status}`}>{statusLabel(t, detail.dashboard.status)}</span>
+              )}
               <span style={{ flex: 1 }} />
               {detail.permissions.canRefresh && <IconButton name="refresh" label={t("dsh.refresh")} busy={refreshingDashboard !== "idle"} disabled={refreshingDashboard !== "idle"} onClick={() => void refresh()} />}
               {detail.permissions.canEdit && <IconButton name="gear" label={t("dsh.settings")} onClick={() => setSettingsOpen(true)} />}
@@ -446,27 +451,22 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
                     const busy = v.dataStatus === "generating" || !!busyCards[v.id];
                     return (
                       <article className="pd-card">
-                        {editMode && detail.permissions.canEdit && (
-                          <button type="button" className="pd-card-del" aria-label={t("dsh.delete")} title={t("dsh.delete")}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onClick={(e) => { e.stopPropagation(); void removeVisualization(v.id); }}>
-                            <Icon name="trash" size={14} />
-                          </button>
-                        )}
                         <div className="pd-card-head">
                           <div className="pd-card-title">
                             <b>{v.title}</b>
                             <small className="pd-card-time">{v.lastRefreshedAt ? new Date(v.lastRefreshedAt).toLocaleString(ctx.locale) : t("dsh.never")}</small>
                           </div>
-                          {v.dataStatus !== "ready" && <span className={`pd-badge ${v.dataStatus}`}>{statusLabel(t, v.dataStatus)}</span>}
+                          {v.dataStatus !== "ready" && v.dataStatus !== "generating" && <span className={`pd-badge ${v.dataStatus}`}>{statusLabel(t, v.dataStatus)}</span>}
                           <span className="pd-card-actions">
                             {detail.permissions.canEdit && <IconButton name="refresh" label={t("dsh.refresh")} busy={busy} disabled={busy} onClick={() => void refreshVisualization(v.id)} />}
                             <IconButton name="expand" label={t("dsh.open")} onClick={() => setFullId(v.id)} />
+                            {editMode && detail.permissions.canEdit && (
+                              <IconButton name="trash" label={t("dsh.delete")} danger onClick={() => { void removeVisualization(v.id); }} />
+                            )}
                           </span>
                         </div>
                         <div className="pd-chart-wrap">
                           <DataChart v={v} fill />
-                          {busy && <div className="pd-chart-busy" role="status" aria-label={t("dsh.refresh")}><Icon name="refresh" size={22} className="pd-spin" /></div>}
                         </div>
                       </article>
                     );
@@ -551,7 +551,6 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
             </header>
             <div className="pd-chart-wrap pd-chart-wrap-full">
               <DataChart v={full} fill height={Math.max(280, Math.round((typeof window !== "undefined" ? window.innerHeight : 800) * 0.58))} />
-              {(full.dataStatus === "generating" || busyCards[full.id]) && <div className="pd-chart-busy" role="status" aria-label={t("dsh.refresh")}><Icon name="refresh" size={22} className="pd-spin" /></div>}
             </div>
             {detail?.permissions.canEdit && (full.dataPrompt || full.dataContract) && (
               <details className="pd-details">
@@ -615,18 +614,16 @@ function DashboardSettings({ ctx, detail, onClose, onSaved, onDeleted }: {
         <header className="pd-head"><h2>{t("dsh.settings")}</h2><span style={{ flex: 1 }} /><IconButton name="x" label={t("dsh.close")} onClick={onClose} /></header>
         {err && <div className="pd-banner error">{err}</div>}
         <label className="pd-field"><span>{t("dsh.name")}</span><input className="inp" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
-        <label className="pd-field"><span>{t("dsh.interval")}</span>
-          <select className="sel" value={interval} onChange={(e) => setIntervalValue(e.target.value as "1h" | "1d" | "1w")}>
-            {(settings?.availableIntervals ?? ["1h", "1d", "1w"]).map((iv) => <option key={iv} value={iv}>{t(`dsh.intervals.${iv}`)}</option>)}
-          </select>
-        </label>
-        <label className="pd-field"><span>{t("dsh.share")}</span>
-          <select className="sel" value={groupId} onChange={(e) => setGroupId(e.target.value)}>
-            <option value="">{t("dsh.notShared")}</option>
-            {groups.map((g) => <option key={g.id} value={g.id}>{g.title || g.id}</option>)}
-          </select>
+        <div className="pd-field"><span>{t("dsh.interval")}</span>
+          <Select className="pd-select" value={interval} label={t("dsh.interval")}
+            onChange={(v) => setIntervalValue(v as "1h" | "1d" | "1w")}
+            options={(settings?.availableIntervals ?? ["1h", "1d", "1w"]).map((iv) => ({ value: iv, label: t(`dsh.intervals.${iv}`) }))} />
+        </div>
+        <div className="pd-field"><span>{t("dsh.share")}</span>
+          <Select className="pd-select" value={groupId} label={t("dsh.share")} onChange={setGroupId}
+            options={[{ value: "", label: t("dsh.notShared") }, ...groups.map((g) => ({ value: g.id, label: g.title || g.id }))]} />
           <small className="muted">{t("dsh.shareHint")}</small>
-        </label>
+        </div>
         {confirmDelete && (
           <div className="pd-confirm" role="alertdialog" aria-label={t("dsh.deleteConfirm")}>
             <div>{t("dsh.deleteConfirm")}</div>
@@ -697,14 +694,12 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
       {err && <div className="pd-banner error">{err}</div>}
       {tab === "settings" && (
         <div className="pd-panel">
-          <label className="pd-field"><span>{t("dsh.defaultModel")}</span>
-            <select className="sel" value={modelValue} onChange={(e) => patchModel(e.target.value)}>
-              <option value="">{t("dsh.noDefaultModel")}</option>
-              {modelOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
+          <div className="pd-field"><span>{t("dsh.defaultModel")}</span>
+            <Select className="pd-select" value={modelValue} label={t("dsh.defaultModel")} onChange={patchModel}
+              options={[{ value: "", label: t("dsh.noDefaultModel") }, ...modelOptions]} />
             {!modelOptions.length && <input className="inp" placeholder="connectionId|model" value={modelValue} onChange={(e) => patchModel(e.target.value)} />}
             <small className="muted">{t("dsh.defaultModelHint")}</small>
-          </label>
+          </div>
           <div className="pd-field"><span>{t("dsh.availableIntervals")}</span>
             <div className="pd-row">
               {["1h", "1d", "1w"].map((iv) => {
@@ -717,12 +712,12 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
               })}
             </div>
           </div>
-          <label className="pd-field"><span>{t("dsh.defaultInterval")}</span>
-            <select className="sel" value={settings.defaultInterval} onChange={(e) => setSettings({ ...settings, defaultInterval: e.target.value })}>
-              {settings.availableIntervals.map((iv) => <option key={iv} value={iv}>{t(`dsh.intervals.${iv}`)}</option>)}
-            </select>
+          <div className="pd-field"><span>{t("dsh.defaultInterval")}</span>
+            <Select className="pd-select" value={settings.defaultInterval} label={t("dsh.defaultInterval")}
+              onChange={(v) => setSettings({ ...settings, defaultInterval: v })}
+              options={settings.availableIntervals.map((iv) => ({ value: iv, label: t(`dsh.intervals.${iv}`) }))} />
             <small className="muted">{t("dsh.intervalHint")}</small>
-          </label>
+          </div>
           <label className="pd-check"><input type="checkbox" checked={settings.thinkingOff} onChange={(e) => setSettings({ ...settings, thinkingOff: e.target.checked })} />{t("dsh.thinkingOff")}</label>
           <label className="pd-field"><span>{t("dsh.parallel")}</span>
             <input className="inp" type="number" min={1} max={100} value={settings.parallelDashboards} onChange={(e) => setSettings({ ...settings, parallelDashboards: Number(e.target.value) || 1 })} />

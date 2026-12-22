@@ -30,7 +30,7 @@ func (c Config) Manifest() map[string]any {
 		"id": "dashboards", "name": "Dashboards", "version": v,
 		"apiVersion": "1",
 		"ui": map[string]any{
-			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.41.0",
+			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.42.0",
 			"sections":      []map[string]any{{"key": "dashboards", "labelKey": "nav.dashboards", "icon": "chart", "order": 50}},
 			"adminSections": []map[string]any{{"key": "dashboards-admin", "labelKey": "admin.dashboards.title", "icon": "chart"}},
 			"cards":         []map[string]any{{"key": "visualization", "export": "./chat-cards"}},
@@ -85,7 +85,10 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{"status": "ok"})
 	})
-	r.Get("/plugin/manifest", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, s.cfg.Manifest()) })
+	r.Get("/plugin/manifest", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, s.cfg.Manifest())
+	})
 	r.Get("/metrics", s.MetricsHTTP)
 	r.Group(func(r chi.Router) {
 		r.Use(authenticate(s.cfg))
@@ -101,7 +104,18 @@ func (s *Server) Handler() http.Handler {
 		s.registerAdminRoutes(r)
 	})
 	if st, err := os.Stat(s.cfg.WebDir); err == nil && st.IsDir() {
-		files := http.StripPrefix("/plugins/dashboards/ui/", http.FileServer(http.Dir(s.cfg.WebDir)))
+		root := http.FileServer(http.Dir(s.cfg.WebDir))
+		files := http.StripPrefix("/plugins/dashboards/ui/", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			path := strings.TrimLeft(req.URL.Path, "/")
+			if path == "" || path == "remoteEntry.js" || path == "index.html" {
+				w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+				w.Header().Set("Pragma", "no-cache")
+				w.Header().Set("Expires", "0")
+			} else if strings.HasPrefix(path, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			root.ServeHTTP(w, req)
+		}))
 		r.Handle("/plugins/dashboards/ui/*", files)
 	}
 	return r
