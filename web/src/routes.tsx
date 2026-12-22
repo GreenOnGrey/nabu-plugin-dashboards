@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { i18n as I18n } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Icon, Empty, DatavizChart, DashboardGrid, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
@@ -133,7 +133,10 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   const [chatOpen, setChatOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [agent, setAgent] = useState<AgentInfo | null>(null);
+  const selectedRef = useRef(selected);
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
 
   const setChatCollapsed = useCallback((v: boolean) => {
     setChatCollapsedState(v);
@@ -213,17 +216,37 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     await saveLayout(vizs);
   };
 
-  const sendChat = async (text: string) => {
-    if (!selected || !text.trim() || chatBusy) return;
+  const sendChat = (text: string): Promise<void> => {
+    const trimmed = text.trim();
+    const dashboardId = selected;
+    if (!dashboardId || !trimmed || chatBusy) return Promise.resolve();
+    const beforeIds = new Set(messages.map((m) => m.id));
+    const optimistic: ChatMessage = { id: `pending-${Date.now()}`, role: "user", text: trimmed, createdAt: new Date().toISOString() };
+    setMessages((prev) => [...prev, optimistic]);
     setChatBusy(true);
-    try {
-      await call(ctx, API, "POST", `/chat/${selected}/messages`, { text });
-      const r = await call<{ items: ChatMessage[] }>(ctx, API, "GET", `/chat/${selected}/messages`);
-      setMessages(r.items ?? []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      throw e;
-    } finally { setChatBusy(false); }
+    setChatError(null);
+    void (async () => {
+      try {
+        await call(ctx, API, "POST", `/chat/${dashboardId}/messages`, { text: trimmed });
+        const deadline = Date.now() + 3 * 60 * 1000;
+        let latest: ChatMessage[] = [...messages, optimistic];
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          const r = await call<{ items: ChatMessage[] }>(ctx, API, "GET", `/chat/${dashboardId}/messages`);
+          latest = r.items ?? [];
+          if (selectedRef.current === dashboardId) setMessages(latest);
+          if (latest.some((m) => m.role === "assistant" && !beforeIds.has(m.id))) break;
+        }
+        if (!latest.some((m) => m.role === "assistant" && !beforeIds.has(m.id)) && selectedRef.current === dashboardId) {
+          setChatError(t("dsh.chatTimeout"));
+        }
+      } catch (e) {
+        if (selectedRef.current === dashboardId) setChatError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (selectedRef.current === dashboardId) setChatBusy(false);
+      }
+    })();
+    return Promise.resolve();
   };
 
   if (loading) return <div className="plugin-dashboards-page pd-full"><Empty icon="chart" title={t("dsh.title")}>{t("dsh.loading")}</Empty></div>;
@@ -343,8 +366,12 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
               <Chat
                 key={selected ?? "dashboard"}
                 agentName={agent?.name ?? t("dsh.chat")}
-                messages={messages.map((m): KitChatMessage => ({ id: m.id, role: m.role, text: m.text, createdAt: m.createdAt, status: "done" }))}
+                messages={[
+                  ...messages.map((m): KitChatMessage => ({ id: m.id, role: m.role, text: m.text, createdAt: m.createdAt, status: "done" })),
+                  ...(chatBusy ? [{ id: "pending-assistant", role: "assistant" as const, text: "", createdAt: "1970-01-01T00:00:00.000Z", status: "streaming" as const }] : []),
+                ]}
                 busy={chatBusy}
+                historyError={chatError}
                 emptyHint={t("dsh.chatEmpty")}
                 onSend={(text) => sendChat(text)}
               />

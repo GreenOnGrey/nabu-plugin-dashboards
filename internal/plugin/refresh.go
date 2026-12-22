@@ -366,6 +366,19 @@ func (s *Server) coreDeleteJob(ctx context.Context, jobID uuid.UUID) {
 	}
 }
 
+// finishDashboardChat asks the personal agent and stores its answer after the
+// HTTP request has returned: the gateway timeout is 30 seconds, while a turn
+// of the agent may take longer.
+func (s *Server) finishDashboardChat(uid, dashboardID uuid.UUID, text string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	answer, err := s.answerDashboardChat(ctx, uid, dashboardID, text)
+	if err != nil {
+		answer = fmt.Sprintf("The agent could not answer: %v", err)
+	}
+	_, _ = s.pool.Exec(ctx, `INSERT INTO dashboard_messages (user_id, dashboard_id, role, text) VALUES ($1,$2,'assistant',$3)`, uid, dashboardID, answer)
+}
+
 func (s *Server) answerDashboardChat(ctx context.Context, uid, dashboardID uuid.UUID, text string) (string, error) {
 	d, vizs, _, err := s.getDashboard(ctx, uid, dashboardID)
 	if err != nil || d == nil {

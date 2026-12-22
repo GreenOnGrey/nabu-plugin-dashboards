@@ -20,6 +20,7 @@
     "chat": "Chat",
     "collapse": "Collapse",
     "chatEmpty": "Ask about this dashboard and its data.",
+    "chatTimeout": "El agente no respondió a tiempo.",
     "chatPlaceholder": "Message the agent…",
     "send": "Send",
     "close": "Close",

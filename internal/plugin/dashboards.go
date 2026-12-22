@@ -1284,13 +1284,8 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 		if _, err := s.pool.Exec(r.Context(), `INSERT INTO dashboard_messages (user_id, dashboard_id, role, text) VALUES ($1,$2,'user',$3)`, uid, id, in.Text); err != nil {
 			return err
 		}
-		answer, err := s.answerDashboardChat(r.Context(), uid, id, in.Text)
-		if err != nil {
-			return err
-		}
-		var mid uuid.UUID
-		_ = s.pool.QueryRow(r.Context(), `INSERT INTO dashboard_messages (user_id, dashboard_id, role, text) VALUES ($1,$2,'assistant',$3) RETURNING id`, uid, id, answer).Scan(&mid)
-		writeJSONStatus(w, http.StatusAccepted, map[string]any{"messageId": mid, "text": answer})
+		go s.finishDashboardChat(uid, id, in.Text)
+		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "accepted"})
 		return nil
 	}))
 }

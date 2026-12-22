@@ -20,6 +20,7 @@
     "chat": "Chat",
     "collapse": "Collapse",
     "chatEmpty": "Ask about this dashboard and its data.",
+    "chatTimeout": "智能体未及时回复。",
     "chatPlaceholder": "Message the agent…",
     "send": "Send",
     "close": "Close",
