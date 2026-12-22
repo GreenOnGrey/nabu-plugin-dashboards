@@ -20,7 +20,6 @@
 .pd-badge.ok, .pd-badge.ready { background: var(--green-soft); color: var(--green); }
 .pd-badge.error { background: var(--red-soft); color: var(--red); }
 .pd-badge.warning, .pd-badge.stale { background: var(--amber-soft); color: var(--amber); }
-.pd-badge.generating { background: var(--violet-soft); color: var(--violet-text); }
 .pd-banner { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: var(--r-m); font-size: 13px; margin-bottom: 10px; }
 .pd-banner.error { background: var(--red-soft); color: var(--red); }
 .pd-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; }
@@ -30,13 +29,6 @@
 }
 .pd-grid-edit .pd-card { cursor: grab; outline: 1px dashed var(--border-strong); }
 .pd-grid-edit .pd-card:active { cursor: grabbing; }
-.pd-grid-edit .pd-card-head { padding-right: 30px; }
-.pd-card-del {
-  position: absolute; top: 6px; right: 6px; z-index: 3; width: 26px; height: 26px; padding: 0;
-  border: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
-  background: var(--red); color: #fff; box-shadow: var(--shadow);
-}
-.pd-card-del:hover { filter: brightness(0.92); }
 .pd-card-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
 .pd-card-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pd-card-title b { font-size: 14px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
@@ -45,12 +37,17 @@
 .pd-card-actions { display: flex; gap: 4px; flex: none; }
 .pd-chart-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pd-chart-wrap-full { flex: 1; min-height: 0; }
-.pd-chart-busy { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; border-radius: var(--r-s); background: color-mix(in srgb, var(--surface) 35%, transparent); color: var(--text-2); }
 .pd-spin { animation: pd-rotate 1s linear infinite; }
 @keyframes pd-rotate { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .pd-spin { animation-duration: 2.5s; } }
 .pd-iconbtn { padding: 5px 7px; }
 .pd-iconbtn.on { background: var(--violet-soft); color: var(--violet-text); border-color: var(--violet); }
+.pd-iconbtn.pd-danger { border-color: var(--red); color: var(--red); background: transparent; }
+.pd-iconbtn.pd-danger:hover:not(:disabled) { background: var(--red-soft); color: var(--red); }
+.pd-chatcard { position: relative; display: flex; flex-direction: column; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-m); padding: 12px; box-shadow: var(--shadow); min-width: 0; }
+.pd-chatcard .pd-card-head { margin-bottom: 8px; }
+.pd-chatcard .pd-chart-wrap { min-height: 180px; }
+.pd-chatcard .pd-placeholder { min-height: 180px; }
 .pd-chart { width: 100%; min-height: 160px; }
 .pd-placeholder { flex: 1; min-height: 0; height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 13px; text-align: center; padding: 12px; }
 .pd-kpi { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 150px; }

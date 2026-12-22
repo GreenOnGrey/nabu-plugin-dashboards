@@ -163,7 +163,7 @@ func (s *Server) generateVisualization(ctx context.Context, owner, vizID uuid.UU
 	if err != nil || !ok {
 		return fmt.Errorf("visualization not found")
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE visualizations SET data_status='generating', updated_at=now() WHERE id=$1`, vizID); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE visualizations SET data_status='generating', last_error=NULL, updated_at=now() WHERE id=$1`, vizID); err != nil {
 		return err
 	}
 	model, merr := s.resolveModel(ctx, v)
@@ -235,6 +235,9 @@ func (s *Server) generateVisualization(ctx context.Context, owner, vizID uuid.UU
 	_, _ = s.pool.Exec(ctx, `UPDATE visualizations SET data_status=$2, last_error=$3, updated_at=now() WHERE id=$1`, vizID, status, lastErr)
 	if merr != nil {
 		s.recordRun(ctx, v.DashboardID, &vizID, owner, kind, 1, "failed", "model_error", lastErr, nil, nil)
+	}
+	if refreshed, _, ok, _ := s.getVisualization(ctx, owner, vizID); ok && refreshed != nil {
+		s.refreshCards(ctx, owner, refreshed)
 	}
 	return fmt.Errorf("%s", lastErr)
 }

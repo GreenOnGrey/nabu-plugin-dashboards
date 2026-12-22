@@ -96,6 +96,7 @@
     "chatError": "The agent could not answer.",
     "deleteConfirm": "Delete dashboard? Its visualizations will remain available separately.",
     "edit": "Edit dashboard",
-    "editDone": "Done editing"
+    "editDone": "Done editing",
+    "deleted": "Visualization deleted"
   }
 }
