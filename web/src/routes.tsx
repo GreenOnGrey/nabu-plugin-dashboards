@@ -337,7 +337,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
                   <Icon name="x" />
                 </button>
               </div>
-              <div className="pd-chat-ctx"><Icon name="chart" size={13} />{detail.dashboard.title}</div>
+              <div className="pd-chat-ctx">{detail.dashboard.title}</div>
             </div>
             <ChatLayout narrow>
               <Chat
@@ -345,7 +345,6 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
                 agentName={agent?.name ?? t("dsh.chat")}
                 messages={messages.map((m): KitChatMessage => ({ id: m.id, role: m.role, text: m.text, createdAt: m.createdAt, status: "done" }))}
                 busy={chatBusy}
-                placeholder={t("dsh.chatPlaceholder")}
                 emptyHint={t("dsh.chatEmpty")}
                 onSend={(text) => sendChat(text)}
               />

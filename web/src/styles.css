@@ -81,9 +81,10 @@
   place-items: center;
   color: #fff;
   background: linear-gradient(135deg, var(--violet), #12A876);
+  box-shadow: 0 0 0 3px var(--violet-soft);
   flex: none;
 }
-.pd-chat-av.sm { width: 24px; height: 24px; }
+.pd-chat-av.sm { width: 24px; height: 24px; box-shadow: none; }
 .pd-chat-h { padding: 12px 14px; border-bottom: 1px solid var(--border); }
 .pd-chat-h .who { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .pd-chat-h .who b { font-size: 14px; }
