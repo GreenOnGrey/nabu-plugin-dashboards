@@ -310,7 +310,73 @@ func (s *Server) getDashboard(ctx context.Context, uid, id uuid.UUID) (*Dashboar
 	if err != nil {
 		return nil, nil, false, err
 	}
+	s.normalizeLayouts(ctx, id, vizs)
 	return &d, vizs, owner, nil
+}
+
+// normalizeLayouts packs overlapping cards of old dashboards into free grid
+// cells while keeping their order, sizes and every non-overlapping layout.
+func (s *Server) normalizeLayouts(ctx context.Context, dashboardID uuid.UUID, vizs []Visualization) {
+	if len(vizs) < 2 {
+		return
+	}
+	overlapping := false
+	for i := 0; i < len(vizs) && !overlapping; i++ {
+		for j := i + 1; j < len(vizs); j++ {
+			a, b := vizs[i].Layout, vizs[j].Layout
+			if a.X < b.X+b.W && a.X+a.W > b.X && a.Y < b.Y+b.H && a.Y+a.H > b.Y {
+				overlapping = true
+				break
+			}
+		}
+	}
+	if !overlapping {
+		return
+	}
+	occupied := map[[2]int]bool{}
+	for i := range vizs {
+		v := &vizs[i]
+		w := v.Layout.W
+		if w < 1 {
+			w = 1
+		}
+		if w > 12 {
+			w = 12
+		}
+		h := v.Layout.H
+		if h < 1 {
+			h = 1
+		}
+		placed := false
+		for y := 0; !placed; y++ {
+			for x := 0; x+w <= 12; x++ {
+				free := true
+				for dx := 0; dx < w && free; dx++ {
+					for dy := 0; dy < h; dy++ {
+						if occupied[[2]int{x + dx, y + dy}] {
+							free = false
+							break
+						}
+					}
+				}
+				if !free {
+					continue
+				}
+				for dx := 0; dx < w; dx++ {
+					for dy := 0; dy < h; dy++ {
+						occupied[[2]int{x + dx, y + dy}] = true
+					}
+				}
+				if v.Layout.X != x || v.Layout.Y != y || v.Layout.W != w || v.Layout.H != h {
+					v.Layout.X, v.Layout.Y, v.Layout.W, v.Layout.H = x, y, w, h
+					_, _ = s.pool.Exec(ctx, `UPDATE visualizations SET layout_x=$2, layout_y=$3, layout_w=$4, layout_h=$5, updated_at=now()
+						WHERE id=$1 AND dashboard_id=$6`, v.ID, x, y, w, h, dashboardID)
+				}
+				placed = true
+				break
+			}
+		}
+	}
 }
 
 func (s *Server) dashboardVisualizations(ctx context.Context, uid, dashboardID uuid.UUID, owner bool) ([]Visualization, error) {
@@ -815,8 +881,11 @@ func (s *Server) createVisualization(ctx context.Context, uid uuid.UUID, in stru
 		in.Spec = json.RawMessage(`{}`)
 	}
 	var id uuid.UUID
-	err := s.pool.QueryRow(ctx, `INSERT INTO visualizations (owner_id, dashboard_id, title, chart_type, spec, data_contract, data_prompt, data_status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,'generating') RETURNING id`, uid, in.DashboardID, in.Title, in.ChartType, in.Spec, in.DataContract, in.DataPrompt).Scan(&id)
+	err := s.pool.QueryRow(ctx, `INSERT INTO visualizations (owner_id, dashboard_id, title, chart_type, spec, data_contract, data_prompt, data_status,
+		layout_x, layout_y, layout_w, layout_h)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,'generating',0,
+		COALESCE((SELECT max(layout_y + layout_h) FROM visualizations WHERE dashboard_id=$2),0),6,4) RETURNING id`,
+		uid, in.DashboardID, in.Title, in.ChartType, in.Spec, in.DataContract, in.DataPrompt).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
@@ -1186,7 +1255,11 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 		if err := s.enqueueDashboard(uid, id); err != nil {
 			return err
 		}
-		go func() { _ = s.dispatchDue(context.Background()) }()
+		go func() {
+			if err := s.dispatchDue(context.Background()); err != nil {
+				s.failQueuedJobs(err.Error())
+			}
+		}()
 		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "running"})
 		return nil
 	}))
@@ -1331,7 +1404,11 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 		if err := s.enqueueVisualization(uid, id); err != nil {
 			return err
 		}
-		go func() { _ = s.dispatchDue(context.Background()) }()
+		go func() {
+			if err := s.dispatchDue(context.Background()); err != nil {
+				s.failQueuedJobs(err.Error())
+			}
+		}()
 		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "running"})
 		return nil
 	}))

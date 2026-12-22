@@ -30,7 +30,7 @@ func (c Config) Manifest() map[string]any {
 		"id": "dashboards", "name": "Dashboards", "version": v,
 		"apiVersion": "1",
 		"ui": map[string]any{
-			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.40.0",
+			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.41.0",
 			"sections":      []map[string]any{{"key": "dashboards", "labelKey": "nav.dashboards", "icon": "chart", "order": 50}},
 			"adminSections": []map[string]any{{"key": "dashboards-admin", "labelKey": "admin.dashboards.title", "icon": "chart"}},
 			"cards":         []map[string]any{{"key": "visualization", "export": "./chat-cards"}},
@@ -40,6 +40,10 @@ func (c Config) Manifest() map[string]any {
 		"serviceAgents": []string{"dashboards-updater"},
 		"lifecycle":     map[string]any{"userData": true},
 		"capabilities":  []string{"models", "mcp"},
+		"agentPrompt": "Для любых графиков, диаграмм и визуализаций в чате (включая круговую pie, столбчатую bar, линейную line, KPI и другие dataviz-типы) используй плагин Dashboards: " +
+			"вызывай dashboard_visualization_create без dashboardId — визуализация появится живой интерактивной карточкой прямо в этом разговоре. " +
+			"Не создавай дашборд (dashboard_create) и не передавай dashboardId, если пользователь прямо и явно не попросил создать дашборд или добавить график на конкретный дашборд. " +
+			"Не рисуй статичную картинку или PNG ради графика, если пользователь явно не просит именно файл-картинку.",
 	}
 }
 
