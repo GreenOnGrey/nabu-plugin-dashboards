@@ -372,9 +372,11 @@ func (s *Server) answerDashboardChat(ctx context.Context, uid, dashboardID uuid.
 		return "", badCode(http.StatusNotFound, "dashboard_not_found", "dashboard not found")
 	}
 	if s.cfg.CoreURL != "" && s.cfg.Secret != "" {
-		if answer, err := s.coreAgentChat(ctx, uid, dashboardID, d.Title, text); err == nil {
-			return answer, nil
+		answer, err := s.coreAgentChat(ctx, uid, dashboardID, d.Title, text)
+		if err != nil {
+			return "", err
 		}
+		return answer, nil
 	}
 	st, _ := s.settings(ctx)
 	model := st.DefaultModel
@@ -433,7 +435,12 @@ func (s *Server) coreAgentChat(ctx context.Context, uid, dashboardID uuid.UUID, 
 		_, _ = s.pool.Exec(ctx, `INSERT INTO dashboard_chats (user_id, dashboard_id, conversation_id) VALUES ($1,$2,$3)
 			ON CONFLICT (user_id, dashboard_id) DO UPDATE SET conversation_id=EXCLUDED.conversation_id`, uid, dashboardID, out.ID)
 	}
-	msgCtx, _ := json.Marshal(map[string]any{"plugin": "dashboards", "dashboardId": dashboardID, "title": title})
+	msgCtx, _ := json.Marshal(map[string]any{
+		"plugin": "dashboards", "dashboardId": dashboardID, "title": title,
+		"instructions": "This is the chat of dashboard \"" + title + "\" (" + dashboardID.String() + "). " +
+			"Use the dashboard_* tools to read or change it. To add a chart, call dashboard_visualization_create with dashboardId set to this dashboard; data generation runs in the background. " +
+			"Check the dashboard with dashboard_get before saying it is read-only.",
+	})
 	body, _ := json.Marshal(map[string]any{"text": text, "context": json.RawMessage(msgCtx)})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations/"+convID+"/messages", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
