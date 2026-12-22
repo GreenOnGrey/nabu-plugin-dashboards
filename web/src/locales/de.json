@@ -94,6 +94,7 @@
     "thinkingOff": "Disable reasoning (thinking off)",
     "parallel": "Parallel dashboard refreshes",
     "timeout": "Timeout per dashboard, minutes",
-    "chatError": "Der Agent konnte nicht antworten."
+    "chatError": "Der Agent konnte nicht antworten.",
+    "deleteConfirm": "Dashboard löschen? Seine Visualisierungen bleiben separat verfügbar."
   }
 }

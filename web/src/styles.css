@@ -49,6 +49,10 @@
 .pd-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pd-check { display: flex; align-items: center; gap: 6px; }
 .pd-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.pd-settings-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.pd-grow { flex: 1; }
+.pd-delete-btn { border-color: var(--red); color: var(--red); background: transparent; }
+.pd-confirm { border: 1px solid var(--red-soft); background: var(--red-soft); color: var(--text); border-radius: var(--r-m); padding: 10px 12px; margin-top: 12px; font-size: 13px; }
 .pd-details { margin-top: 10px; font-size: 12px; }
 .pd-details pre { white-space: pre-wrap; background: var(--surface-2); padding: 8px; border-radius: var(--r-s); max-height: 200px; overflow: auto; }
 .pd-panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-m); padding: 14px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 12px; }
