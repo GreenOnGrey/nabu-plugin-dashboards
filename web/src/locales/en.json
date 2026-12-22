@@ -41,6 +41,7 @@
     "cancel": "Cancel",
     "save": "Save",
     "adminTitle": "Dashboards",
+    "adminLead": "Users create dashboards and charts; refresh schedules and the default model are configured here.",
     "tabs": {
       "settings": "Settings",
       "stats": "Statistics"

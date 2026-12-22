@@ -487,11 +487,12 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
   };
 
   return (
-    <div className="plugin-dashboards-page">
-      <h1>{t("dsh.adminTitle")}</h1>
+    <>
+      <h2 style={{ margin: 0 }}>{t("dsh.adminTitle")}</h2>
+      <p className="lead">{t("dsh.adminLead")}</p>
       <div className="mtabs" role="tablist">
-        <button type="button" role="tab" aria-selected={tab === "settings"} onClick={() => setTab("settings")}>{t("dsh.tabs.settings")}</button>
-        <button type="button" role="tab" aria-selected={tab === "stats"} onClick={() => setTab("stats")}>{t("dsh.tabs.stats")}</button>
+        <button type="button" role="tab" aria-selected={tab === "settings"} className={tab === "settings" ? "on" : ""} onClick={() => setTab("settings")}>{t("dsh.tabs.settings")}</button>
+        <button type="button" role="tab" aria-selected={tab === "stats"} className={tab === "stats" ? "on" : ""} onClick={() => setTab("stats")}>{t("dsh.tabs.stats")}</button>
       </div>
       {err && <div className="pd-banner error">{err}</div>}
       {tab === "settings" && (
@@ -593,7 +594,7 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
           )}
         </>
       )}
-    </div>
+    </>
   );
 }
 

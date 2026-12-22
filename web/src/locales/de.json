@@ -41,6 +41,7 @@
     "cancel": "Cancel",
     "save": "Save",
     "adminTitle": "Dashboards",
+    "adminLead": "Benutzer erstellen Dashboards und Diagramme; Aktualisierungszeitpläne und das Standardmodell werden hier festgelegt.",
     "tabs": {
       "settings": "Settings",
       "stats": "Statistics"
