@@ -151,6 +151,9 @@ func TestHealthAndManifest(t *testing.T) {
 	if status != http.StatusOK || m["id"] != "dashboards" {
 		t.Fatalf("manifest: %d %+v", status, m)
 	}
+	if prompt, _ := m["agentPrompt"].(string); !strings.Contains(prompt, "dashboard_visualization_create") {
+		t.Fatalf("manifest has no agentPrompt: %+v", m)
+	}
 }
 
 // DSH2-13: MCP works only with a core-signed token and exposes dashboard tools.

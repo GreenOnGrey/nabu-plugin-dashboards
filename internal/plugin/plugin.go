@@ -40,6 +40,9 @@ func (c Config) Manifest() map[string]any {
 		"serviceAgents": []string{"dashboards-updater"},
 		"lifecycle":     map[string]any{"userData": true},
 		"capabilities":  []string{"models", "mcp"},
+		"agentPrompt": "Для любых графиков, диаграмм, дашбордов и визуализаций в чате (включая круговую pie, столбчатую bar, линейную line, KPI и другие dataviz-типы) используй плагин Dashboards: " +
+			"вызывай dashboard_visualization_create (при необходимости с dashboardId), а данные для графика сохраняй через дашборд/фоновую генерацию. " +
+			"Не рисуй статичную картинку или PNG ради графика, если пользователь явно не просит именно файл-картинку: визуализация должна появиться живой интерактивной карточкой в чате и в разделе «Дашборды».",
 	}
 }
 
