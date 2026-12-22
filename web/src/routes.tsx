@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { i18n as I18n } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Icon, Empty, DatavizChart, DashboardGrid, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
-import { ChatLayout } from "@green-on-grey/ui-kit/chat";
+import { Chat, ChatLayout, type ChatMessage as KitChatMessage } from "@green-on-grey/ui-kit/chat";
 import en from "./locales/en.json";
 import ru from "./locales/ru.json";
 import de from "./locales/de.json";
@@ -60,9 +60,19 @@ interface Stats {
   items: StatsItem[];
 }
 interface ChatMessage { id: string; role: "user" | "assistant"; text: string; createdAt: string }
+interface AgentInfo { name?: string; tone?: string; model?: { name?: string } | null }
+const TONE_ICONS: Record<string, string> = { business: "tBusiness", friendly: "tFriendly", brief: "tBrief", mentor: "tMentor" };
 
 const API = "/api/v1/plugins/dashboards";
 const ADMIN_API = "/admin/api/v1/plugins/dashboards";
+const CHAT_COLLAPSED_KEY = "nabu-dashboards-chat-collapsed";
+
+function readChatCollapsed(): boolean {
+  try { return typeof localStorage !== "undefined" && localStorage.getItem(CHAT_COLLAPSED_KEY) === "1"; } catch { return false; }
+}
+function writeChatCollapsed(v: boolean): void {
+  try { localStorage.setItem(CHAT_COLLAPSED_KEY, v ? "1" : "0"); } catch { /* private mode */ }
+}
 
 async function call<T>(ctx: PluginHostContext, base: string, method: string, path: string, body?: unknown): Promise<T> {
   const res = await ctx.apiFetch(base + path, {
@@ -119,10 +129,16 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
   const [full, setFull] = useState<Visualization | null>(null);
+  const [chatCollapsed, setChatCollapsedState] = useState(readChatCollapsed);
   const [chatOpen, setChatOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [chatText, setChatText] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
+  const [agent, setAgent] = useState<AgentInfo | null>(null);
+
+  const setChatCollapsed = useCallback((v: boolean) => {
+    setChatCollapsedState(v);
+    writeChatCollapsed(v);
+  }, []);
 
   const loadList = useCallback(async () => {
     try {
@@ -155,10 +171,13 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     return () => clearInterval(timer);
   }, [selected, loadDetail]);
   useEffect(() => {
-    if (!chatOpen || !selected) return;
+    if (!selected) { setMessages([]); return; }
     call<{ items: ChatMessage[] }>(ctx, API, "GET", `/chat/${selected}/messages`)
       .then((r) => setMessages(r.items ?? [])).catch(() => undefined);
-  }, [chatOpen, selected, ctx]);
+  }, [selected, ctx]);
+  useEffect(() => {
+    call<AgentInfo>(ctx, "", "GET", "/api/v1/agent").then(setAgent).catch(() => undefined);
+  }, [ctx]);
 
   const createDashboard = async () => {
     try {
@@ -194,16 +213,17 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     await saveLayout(vizs);
   };
 
-  const sendChat = async () => {
-    if (!selected || !chatText.trim() || chatBusy) return;
+  const sendChat = async (text: string) => {
+    if (!selected || !text.trim() || chatBusy) return;
     setChatBusy(true);
     try {
-      await call(ctx, API, "POST", `/chat/${selected}/messages`, { text: chatText });
-      setChatText("");
+      await call(ctx, API, "POST", `/chat/${selected}/messages`, { text });
       const r = await call<{ items: ChatMessage[] }>(ctx, API, "GET", `/chat/${selected}/messages`);
       setMessages(r.items ?? []);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setChatBusy(false); }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      throw e;
+    } finally { setChatBusy(false); }
   };
 
   if (loading) return <div className="plugin-dashboards-page pd-full"><Empty icon="chart" title={t("dsh.title")}>{t("dsh.loading")}</Empty></div>;
@@ -292,29 +312,50 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
       </section>
 
       {detail && (
-        <aside className={`pd-chat${chatOpen ? " open" : ""}`}>
-          {!chatOpen ? (
-            <button type="button" className="pd-chat-rail" onClick={() => setChatOpen(true)} aria-label={t("dsh.chat")} title={t("dsh.chat")}>
-              <Icon name="msg" size={18} /><span>{t("dsh.chat")}</span>
+        <aside id="dashboard-chat-panel" className={`pd-chat${chatCollapsed ? " collapsed" : ""}${chatOpen ? " open" : ""}`} aria-label={t("dsh.chat")}>
+          {chatCollapsed && (
+            <button type="button" className="pd-chat-rail" onClick={() => setChatCollapsed(false)}
+              aria-label={t("dsh.chat")} title={t("dsh.chat")} aria-controls="dashboard-chat-panel" aria-expanded={false}>
+              <span className="pd-chat-av sm"><Icon name={(TONE_ICONS[agent?.tone ?? "business"] ?? "msg") as never} size={14} /></span>
+              <span className="pd-chat-rail-name">{agent?.name ?? t("dsh.chat")}</span>
             </button>
-          ) : (
-            <>
-              <div className="pd-chat-head">
-                <b>{t("dsh.chat")}</b>
-                <span className="pd-context">{detail.dashboard.title}</span>
-                <IconButton name="chevrons" label={t("dsh.collapse")} onClick={() => setChatOpen(false)} />
-              </div>
-              <div className="pd-msgs">
-                {messages.map((m) => <div key={m.id} className={`pd-msg ${m.role}`}>{m.text}</div>)}
-                {!messages.length && <div className="muted small">{t("dsh.chatEmpty")}</div>}
-              </div>
-              <form className="pd-chat-form" onSubmit={(e) => { e.preventDefault(); void sendChat(); }}>
-                <input className="inp pd-chat-input" value={chatText} placeholder={t("dsh.chatPlaceholder")} onChange={(e) => setChatText(e.target.value)} />
-                <button type="submit" className="btn primary sm" disabled={chatBusy}>{t("dsh.send")}</button>
-              </form>
-            </>
           )}
+          <div className="pd-chat-inner">
+            <div className="pd-chat-h">
+              <div className="who">
+                <span className="pd-chat-av"><Icon name={(TONE_ICONS[agent?.tone ?? "business"] ?? "msg") as never} size={18} /></span>
+                <div style={{ minWidth: 0 }}>
+                  <b>{agent?.name ?? t("dsh.chat")}</b>
+                  {agent?.model?.name && <div className="small muted mono">{agent.model.name}</div>}
+                </div>
+                <span style={{ marginLeft: "auto" }} />
+                <button type="button" className="iconbtn pd-chat-collapse" onClick={() => setChatCollapsed(true)}
+                  aria-label={t("dsh.collapse")} title={t("dsh.collapse")} aria-controls="dashboard-chat-panel" aria-expanded>
+                  <Icon name="chevrons" />
+                </button>
+                <button type="button" className="iconbtn pd-chat-close" onClick={() => setChatOpen(false)} aria-label={t("dsh.close")}>
+                  <Icon name="x" />
+                </button>
+              </div>
+              <div className="pd-chat-ctx">{detail.dashboard.title}</div>
+            </div>
+            <ChatLayout narrow>
+              <Chat
+                key={selected ?? "dashboard"}
+                agentName={agent?.name ?? t("dsh.chat")}
+                messages={messages.map((m): KitChatMessage => ({ id: m.id, role: m.role, text: m.text, createdAt: m.createdAt, status: "done" }))}
+                busy={chatBusy}
+                emptyHint={t("dsh.chatEmpty")}
+                onSend={(text) => sendChat(text)}
+              />
+            </ChatLayout>
+          </div>
         </aside>
+      )}
+      {detail && !chatOpen && (
+        <button type="button" className="btn primary pd-chat-fab" onClick={() => setChatOpen(true)}>
+          <Icon name="msg" />{agent?.name ?? t("dsh.chat")}
+        </button>
       )}
 
       {settingsOpen && detail && (
