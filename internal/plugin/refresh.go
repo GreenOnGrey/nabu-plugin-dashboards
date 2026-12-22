@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // FTR.NAB.DSH-0002: data generation through the core model gateway, contract
@@ -366,183 +369,164 @@ func (s *Server) coreDeleteJob(ctx context.Context, jobID uuid.UUID) {
 	}
 }
 
-func (s *Server) answerDashboardChat(ctx context.Context, uid, dashboardID uuid.UUID, text string) (string, error) {
-	d, vizs, _, err := s.getDashboard(ctx, uid, dashboardID)
-	if err != nil || d == nil {
-		return "", badCode(http.StatusNotFound, "dashboard_not_found", "dashboard not found")
+// coreChatRequest calls the internal chat bridge of nabu-core. The plugin
+// keeps only the binding of a dashboard to a hidden task conversation; the
+// messages, attachments, voice marks and answers live in nabu-core.
+func (s *Server) coreChatRequest(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	if s.cfg.CoreURL == "" || s.cfg.Secret == "" {
+		return 0, nil, fmt.Errorf("NABU_CORE_URL or PLUGIN_SECRET is not configured")
 	}
-	if s.cfg.CoreURL != "" && s.cfg.Secret != "" {
-		answer, err := s.coreAgentChat(ctx, uid, dashboardID, d.Title, text)
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
 		if err != nil {
-			return "", err
+			return 0, nil, err
 		}
-		return answer, nil
+		rd = bytes.NewReader(b)
 	}
-	st, _ := s.settings(ctx)
-	model := st.DefaultModel
-	if d.Model != nil {
-		model = d.Model
-	}
-	if model == nil {
-		return "The model is not configured. Ask an administrator to set the default model in the dashboards plugin settings.", nil
-	}
-	var summary strings.Builder
-	fmt.Fprintf(&summary, "Dashboard: %s\n", d.Title)
-	for _, v := range vizs {
-		fmt.Fprintf(&summary, "- %s (%s), status=%s\n", v.Title, v.ChartType, v.DataStatus)
-		if len(v.Data) > 0 {
-			data := string(v.Data)
-			if len(data) > 4000 {
-				data = data[:4000] + "…"
-			}
-			fmt.Fprintf(&summary, "  data: %s\n", data)
-		}
-	}
-	reply, err := s.modelChat(ctx, model, "You are Nabu, the personal assistant of the user. Answer about the current dashboard and its data. Be concise. You cannot modify the dashboard from this chat.", summary.String()+"\nUser: "+text, false)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(s.cfg.CoreURL, "/")+"/internal/v1/plugins/dashboards"+path, rd)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
-	s.recordRun(ctx, &dashboardID, nil, uid, "chat", 1, "ok", "", "", reply, &model.Model)
-	return reply.Text, nil
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	if resp.StatusCode >= 400 {
+		var ae struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(data, &ae)
+		if ae.Error.Message != "" {
+			return resp.StatusCode, data, &httpErr{status: resp.StatusCode, code: ae.Error.Code, msg: ae.Error.Message}
+		}
+		return resp.StatusCode, data, fmt.Errorf("core chat %s %s returned HTTP %d", method, path, resp.StatusCode)
+	}
+	return resp.StatusCode, data, nil
 }
 
-// coreAgentChat uses the core personal-agent chat bridge: a dedicated hidden
-// topic per user+dashboard keeps the context and history of the conversation.
-func (s *Server) coreAgentChat(ctx context.Context, uid, dashboardID uuid.UUID, title, text string) (string, error) {
-	base := strings.TrimRight(s.cfg.CoreURL, "/") + "/internal/v1/plugins/dashboards"
-	convID := ""
-	_ = s.pool.QueryRow(ctx, `SELECT conversation_id::text FROM dashboard_chats WHERE user_id=$1 AND dashboard_id=$2`, uid, dashboardID).Scan(&convID)
-	if convID == "" {
-		body, _ := json.Marshal(map[string]any{"title": "Дашборд: " + title})
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
-		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode >= 400 {
-			return "", fmt.Errorf("core chat create returned HTTP %d", resp.StatusCode)
-		}
-		var out struct {
-			ID uuid.UUID `json:"id"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.ID == uuid.Nil {
-			return "", fmt.Errorf("core chat create: bad answer")
-		}
-		convID = out.ID.String()
-		_, _ = s.pool.Exec(ctx, `INSERT INTO dashboard_chats (user_id, dashboard_id, conversation_id) VALUES ($1,$2,$3)
-			ON CONFLICT (user_id, dashboard_id) DO UPDATE SET conversation_id=EXCLUDED.conversation_id`, uid, dashboardID, out.ID)
+func (s *Server) coreCreateConversation(ctx context.Context, uid uuid.UUID, title string) (uuid.UUID, error) {
+	status, data, err := s.coreChatRequest(ctx, http.MethodPost, "/chat/users/"+uid.String()+"/conversations", map[string]any{"title": title})
+	if err != nil {
+		return uuid.Nil, err
 	}
+	if status >= 400 {
+		return uuid.Nil, fmt.Errorf("core chat create returned HTTP %d", status)
+	}
+	var out struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil || out.ID == uuid.Nil {
+		return uuid.Nil, fmt.Errorf("core chat create: bad answer")
+	}
+	return out.ID, nil
+}
+
+// dashboardConversation returns the hidden task conversation bound to the
+// user and dashboard, creating it on the first open.
+func (s *Server) dashboardConversation(ctx context.Context, uid, dashboardID uuid.UUID, title string) (uuid.UUID, error) {
+	var convID uuid.UUID
+	err := s.pool.QueryRow(ctx, `SELECT conversation_id FROM dashboard_chats WHERE user_id=$1 AND dashboard_id=$2`, uid, dashboardID).Scan(&convID)
+	if err == nil && convID != uuid.Nil {
+		return convID, nil
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, err
+	}
+	convID, err = s.coreCreateConversation(ctx, uid, "Дашборд: "+title)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	_, err = s.pool.Exec(ctx, `INSERT INTO dashboard_chats (user_id, dashboard_id, conversation_id) VALUES ($1,$2,$3)
+		ON CONFLICT (user_id, dashboard_id) DO UPDATE SET conversation_id=EXCLUDED.conversation_id`, uid, dashboardID, convID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return convID, nil
+}
+
+func dashboardChatContext(dashboardID uuid.UUID, title string) json.RawMessage {
 	msgCtx, _ := json.Marshal(map[string]any{
 		"plugin": "dashboards", "dashboardId": dashboardID, "title": title,
 		"instructions": "This is the chat of dashboard \"" + title + "\" (" + dashboardID.String() + "). " +
 			"Use the dashboard_* tools to read or change it. To add a chart, call dashboard_visualization_create with dashboardId set to this dashboard; data generation runs in the background. " +
 			"Check the dashboard with dashboard_get before saying it is read-only.",
 	})
-	body, _ := json.Marshal(map[string]any{"text": text, "context": json.RawMessage(msgCtx)})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations/"+convID+"/messages", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	return msgCtx
+}
+
+func (s *Server) dashboardChatMessages(ctx context.Context, uid, dashboardID uuid.UUID, query string) (int, []byte, error) {
+	d, _, _, err := s.getDashboard(ctx, uid, dashboardID)
+	if err != nil || d == nil {
+		return 0, nil, badCode(http.StatusNotFound, "dashboard_not_found", "dashboard not found")
+	}
+	convID, err := s.dashboardConversation(ctx, uid, dashboardID, d.Title)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("core chat message returned HTTP %d", resp.StatusCode)
+	if query == "" {
+		query = "limit=100"
 	}
-	var posted struct {
-		MessageID uuid.UUID `json:"messageId"`
+	return s.coreChatRequest(ctx, http.MethodGet, "/chat/users/"+uid.String()+"/conversations/"+convID.String()+"/messages?"+query, nil)
+}
+
+func (s *Server) sendDashboardChatMessage(ctx context.Context, uid, dashboardID uuid.UUID, text string, attachmentIDs []string, voice bool) (int, []byte, error) {
+	d, _, _, err := s.getDashboard(ctx, uid, dashboardID)
+	if err != nil || d == nil {
+		return 0, nil, badCode(http.StatusNotFound, "dashboard_not_found", "dashboard not found")
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&posted); err != nil || posted.MessageID == uuid.Nil {
-		return "", fmt.Errorf("core chat message: bad answer")
+	convID, err := s.dashboardConversation(ctx, uid, dashboardID, d.Title)
+	if err != nil {
+		return 0, nil, err
 	}
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
-			base+"/chat/users/"+uid.String()+"/messages/"+posted.MessageID.String()+"/answer", nil)
-		req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
-		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-		if err != nil {
-			return "", err
-		}
-		var answer struct {
-			Status    string `json:"status"`
-			Text      string `json:"text"`
-			ErrorText string `json:"errorText"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&answer)
-		resp.Body.Close()
-		if resp.StatusCode >= 400 {
-			return "", fmt.Errorf("core chat answer returned HTTP %d", resp.StatusCode)
-		}
-		switch answer.Status {
-		case "done":
-			return answer.Text, nil
-		case "failed", "cancelled":
-			if answer.ErrorText != "" {
-				return "", fmt.Errorf("%s", answer.ErrorText)
-			}
-			return "", fmt.Errorf("personal agent failed")
-		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(time.Second):
-		}
+	body := map[string]any{
+		"text": text, "context": dashboardChatContext(dashboardID, d.Title),
+		"attachmentIds": attachmentIDs, "voice": voice,
 	}
-	return "", fmt.Errorf("personal agent did not answer in time")
+	return s.coreChatRequest(ctx, http.MethodPost, "/chat/users/"+uid.String()+"/conversations/"+convID.String()+"/messages", body)
 }
 
 // coreGenerateAgent runs one generation through the owner's personal agent with
 // the dashboard model override and plugin usage attribution.
 func (s *Server) coreGenerateAgent(ctx context.Context, uid uuid.UUID, model *ModelChoice, system, prompt, purpose string) (string, error) {
-	base := strings.TrimRight(s.cfg.CoreURL, "/") + "/internal/v1/plugins/dashboards"
-	createBody, _ := json.Marshal(map[string]any{"title": "Dashboard data generation"})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations", bytes.NewReader(createBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	convID, err := s.coreCreateConversation(ctx, uid, "Dashboard data generation")
 	if err != nil {
 		return "", err
 	}
-	var created struct {
-		ID uuid.UUID `json:"id"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&created)
-	resp.Body.Close()
-	if resp.StatusCode >= 400 || created.ID == uuid.Nil {
-		return "", fmt.Errorf("core chat create returned HTTP %d", resp.StatusCode)
-	}
-	msgBody, _ := json.Marshal(map[string]any{
+	status, data, err := s.coreChatRequest(ctx, http.MethodPost, "/chat/users/"+uid.String()+"/conversations/"+convID.String()+"/messages", map[string]any{
 		"text":    "[Data generation task. " + system + "]\n" + prompt,
 		"context": map[string]any{"plugin": "dashboards", "purpose": purpose},
 		"model":   model,
 		"purpose": purpose,
 	})
-	req, _ = http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations/"+created.ID.String()+"/messages", bytes.NewReader(msgBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
-	resp, err = (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
 		return "", err
+	}
+	if status >= 400 {
+		return "", fmt.Errorf("core chat message returned HTTP %d", status)
 	}
 	var posted struct {
 		MessageID uuid.UUID `json:"messageId"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&posted)
-	resp.Body.Close()
-	if resp.StatusCode >= 400 || posted.MessageID == uuid.Nil {
-		return "", fmt.Errorf("core chat message returned HTTP %d", resp.StatusCode)
+	if err := json.Unmarshal(data, &posted); err != nil || posted.MessageID == uuid.Nil {
+		return "", fmt.Errorf("core chat message: bad answer")
 	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
-			base+"/chat/users/"+uid.String()+"/messages/"+posted.MessageID.String()+"/answer", nil)
-		req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
-		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		status, data, err := s.coreChatRequest(ctx, http.MethodGet, "/chat/users/"+uid.String()+"/messages/"+posted.MessageID.String()+"/answer", nil)
 		if err != nil {
 			return "", err
 		}
@@ -551,10 +535,11 @@ func (s *Server) coreGenerateAgent(ctx context.Context, uid uuid.UUID, model *Mo
 			Text      string `json:"text"`
 			ErrorText string `json:"errorText"`
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&answer)
-		resp.Body.Close()
-		if resp.StatusCode >= 400 {
-			return "", fmt.Errorf("core chat answer returned HTTP %d", resp.StatusCode)
+		if err := json.Unmarshal(data, &answer); err != nil {
+			return "", fmt.Errorf("core chat answer: bad answer")
+		}
+		if status >= 400 {
+			return "", fmt.Errorf("core chat answer returned HTTP %d", status)
 		}
 		switch answer.Status {
 		case "done":

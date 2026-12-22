@@ -30,7 +30,7 @@ func (c Config) Manifest() map[string]any {
 		"id": "dashboards", "name": "Dashboards", "version": v,
 		"apiVersion": "1",
 		"ui": map[string]any{
-			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.38.0",
+			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.39.0",
 			"sections":      []map[string]any{{"key": "dashboards", "labelKey": "nav.dashboards", "icon": "chart", "order": 50}},
 			"adminSections": []map[string]any{{"key": "dashboards-admin", "labelKey": "admin.dashboards.title", "icon": "chart"}},
 			"cards":         []map[string]any{{"key": "visualization", "export": "./chat-cards"}},
@@ -141,6 +141,12 @@ func Run(ctx context.Context, cfg Config) error {
 
 func writeJSON(w http.ResponseWriter, v any) {
 	writeJSONStatus(w, http.StatusOK, v)
+}
+
+func writeRawJSON(w http.ResponseWriter, status int, data []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
 }
 
 func writeJSONStatus(w http.ResponseWriter, status int, v any) {

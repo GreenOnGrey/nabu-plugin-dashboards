@@ -20,6 +20,7 @@
     "chat": "Chat",
     "collapse": "Collapse",
     "chatEmpty": "Ask about this dashboard and its data.",
+    "chatTimeout": "智能体未及时回复。",
     "chatPlaceholder": "Message the agent…",
     "send": "Send",
     "close": "Close",
@@ -92,6 +93,7 @@
     "notShared": "Not shared",
     "thinkingOff": "Disable reasoning (thinking off)",
     "parallel": "Parallel dashboard refreshes",
-    "timeout": "Timeout per dashboard, minutes"
+    "timeout": "Timeout per dashboard, minutes",
+    "chatError": "代理无法回答。"
   }
 }

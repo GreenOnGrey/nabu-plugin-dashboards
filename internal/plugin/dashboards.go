@@ -1247,23 +1247,11 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 		if _, ok, err := s.canAccessDashboard(r.Context(), uid, id); err != nil || !ok {
 			return badCode(http.StatusNotFound, "dashboard_not_found", "dashboard not found")
 		}
-		rows, err := s.pool.Query(r.Context(), `SELECT id, role, text, created_at FROM dashboard_messages
-			WHERE user_id=$1 AND dashboard_id=$2 ORDER BY created_at`, uid, id)
+		status, data, err := s.dashboardChatMessages(r.Context(), uid, id, r.URL.RawQuery)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		items := []map[string]any{}
-		for rows.Next() {
-			var mid uuid.UUID
-			var role, text string
-			var at time.Time
-			if err := rows.Scan(&mid, &role, &text, &at); err != nil {
-				return err
-			}
-			items = append(items, map[string]any{"id": mid, "role": role, "text": text, "createdAt": at})
-		}
-		writeJSON(w, map[string]any{"items": items, "conversationId": id})
+		writeRawJSON(w, status, data)
 		return nil
 	}))
 	r.Post("/chat/{id}/messages", handled(func(w http.ResponseWriter, r *http.Request) error {
@@ -1276,21 +1264,18 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 			return badCode(http.StatusNotFound, "dashboard_not_found", "dashboard not found")
 		}
 		var in struct {
-			Text string `json:"text"`
+			Text          string   `json:"text"`
+			AttachmentIDs []string `json:"attachmentIds"`
+			Voice         bool     `json:"voice"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Text) == "" {
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || (strings.TrimSpace(in.Text) == "" && len(in.AttachmentIDs) == 0) {
 			return badCode(http.StatusUnprocessableEntity, "invalid_text", "text is required")
 		}
-		if _, err := s.pool.Exec(r.Context(), `INSERT INTO dashboard_messages (user_id, dashboard_id, role, text) VALUES ($1,$2,'user',$3)`, uid, id, in.Text); err != nil {
-			return err
-		}
-		answer, err := s.answerDashboardChat(r.Context(), uid, id, in.Text)
+		status, data, err := s.sendDashboardChatMessage(r.Context(), uid, id, in.Text, in.AttachmentIDs, in.Voice)
 		if err != nil {
 			return err
 		}
-		var mid uuid.UUID
-		_ = s.pool.QueryRow(r.Context(), `INSERT INTO dashboard_messages (user_id, dashboard_id, role, text) VALUES ($1,$2,'assistant',$3) RETURNING id`, uid, id, answer).Scan(&mid)
-		writeJSONStatus(w, http.StatusAccepted, map[string]any{"messageId": mid, "text": answer})
+		writeRawJSON(w, status, data)
 		return nil
 	}))
 }
