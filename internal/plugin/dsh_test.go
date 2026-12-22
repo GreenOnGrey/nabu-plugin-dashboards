@@ -364,3 +364,45 @@ func TestLifecycleEvents(t *testing.T) {
 		t.Fatalf("missing user status %d", status)
 	}
 }
+
+// DSH2-58: dashboards-updater runs and weekly counters are served to the core
+// administration from dashboard_refresh_jobs.
+func TestServiceAgentRunsAndStats(t *testing.T) {
+	env := testEnvWith(t, nil)
+	uid := uuid.New()
+	tok := env.token(uuid.Nil, "internal", "")
+	jobID := uuid.New()
+	coreRun := uuid.New()
+	started := time.Now().Add(-time.Minute).UTC()
+	finished := time.Now().UTC()
+	if _, err := env.pool.Exec(context.Background(), `INSERT INTO dashboard_refresh_jobs
+		(id, owner_id, kind, state, core_run_id, started_at, finished_at) VALUES ($1,$2,'dashboard','done',$3,$4,$5)`,
+		jobID, uid, coreRun, started, finished); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = env.pool.Exec(context.Background(), `DELETE FROM dashboard_refresh_jobs WHERE id=$1`, jobID)
+	})
+	status, out := env.json(http.MethodGet, "/internal/v1/service-agent-runs/dashboards-updater?limit=20", tok, nil)
+	if status != http.StatusOK {
+		t.Fatalf("service agent runs status %d: %+v", status, out)
+	}
+	items, _ := out["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("service agent runs items: %+v", out)
+	}
+	item, _ := items[0].(map[string]any)
+	if item["id"] != coreRun.String() || item["status"] != "succeeded" || item["agent"] != "dashboards-updater" {
+		t.Fatalf("service agent run: %+v", item)
+	}
+	status, stats := env.json(http.MethodGet, "/internal/v1/service-agent-stats/dashboards-updater", tok, nil)
+	if status != http.StatusOK || stats["runsWeek"].(float64) != 1 || stats["failedWeek"].(float64) != 0 {
+		t.Fatalf("service agent stats: %d %+v", status, stats)
+	}
+	if status, _ := env.request(http.MethodGet, "/internal/v1/service-agent-runs/unknown", tok, nil); status != http.StatusNotFound {
+		t.Fatalf("unknown service agent status %d", status)
+	}
+	if status, _ := env.request(http.MethodGet, "/internal/v1/service-agent-runs/dashboards-updater", env.token(uid, "user", ""), nil); status != http.StatusForbidden {
+		t.Fatalf("user token status %d", status)
+	}
+}

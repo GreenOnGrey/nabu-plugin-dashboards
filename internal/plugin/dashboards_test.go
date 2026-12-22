@@ -122,3 +122,50 @@ func TestCoreUsage(t *testing.T) {
 		t.Fatalf("unexpected usage rows: %+v", rows)
 	}
 }
+
+func TestValidateDatavizDataShapes(t *testing.T) {
+	contract := func(props, required []string) json.RawMessage {
+		p := map[string]any{}
+		for _, name := range props {
+			if name == "value" {
+				p[name] = map[string]any{"type": "number"}
+			} else {
+				p[name] = map[string]any{"type": "array"}
+			}
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
+			"properties": p, "required": required,
+		})
+		return raw
+	}
+	chartContract := contract([]string{"labels", "series"}, []string{"labels", "series"})
+	if err := validateData(chartContract, json.RawMessage(`{"data":[{"operator":"A","share":10}]}`), "pie"); err == nil {
+		t.Fatal("row-shaped data accepted for pie")
+	}
+	if err := validateData(chartContract, json.RawMessage(`{}`), "bar"); err == nil {
+		t.Fatal("empty object accepted as chart data")
+	}
+	if err := validateData(chartContract, json.RawMessage(`{"labels":["A","B"],"series":[{"name":"Share","values":[60,40]}]}`), "pie"); err != nil {
+		t.Fatalf("valid pie data rejected: %v", err)
+	}
+	if err := validateData(chartContract, json.RawMessage(`{"labels":[],"series":[]}`), "bar"); err != nil {
+		t.Fatalf("empty valid data rejected: %v", err)
+	}
+	kpiContract := contract([]string{"value"}, []string{"value"})
+	if err := validateData(kpiContract, json.RawMessage(`{"value":42}`), "kpi"); err != nil {
+		t.Fatalf("valid kpi data rejected: %v", err)
+	}
+	if err := validateData(kpiContract, json.RawMessage(`{"labels":["A"],"series":[]}`), "kpi"); err == nil {
+		t.Fatal("kpi without value accepted")
+	}
+	if err := validateVisualizationContract("pie", json.RawMessage(`{"type":"object","properties":{"data":{"type":"array"}},"required":["data"]}`)); err == nil {
+		t.Fatal("row-shaped contract accepted")
+	}
+	if err := validateVisualizationContract("pie", chartContract); err != nil {
+		t.Fatalf("canonical contract rejected: %v", err)
+	}
+	if err := validateVisualizationContract("kpi", kpiContract); err != nil {
+		t.Fatalf("canonical kpi contract rejected: %v", err)
+	}
+}

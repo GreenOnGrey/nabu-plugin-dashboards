@@ -88,6 +88,8 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/mcp", s.MCPHTTP)
 		r.Post("/internal/v1/jobs/{kind}", s.JobHTTP)
 		r.Post("/internal/v1/events", s.EventsHTTP)
+		r.Get("/internal/v1/service-agent-runs/{name}", s.ServiceAgentRunsHTTP)
+		r.Get("/internal/v1/service-agent-stats/{name}", s.ServiceAgentStatsHTTP)
 		r.Get("/state", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, map[string]any{"available": true})
 		})

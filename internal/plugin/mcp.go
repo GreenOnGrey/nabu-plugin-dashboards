@@ -39,15 +39,15 @@ func dashboardToolDefs() []map[string]any {
 			"shareGroupId": map[string]any{"type": "string", "description": "Group UUID or empty string to remove sharing"},
 		}, "dashboardId")},
 		{"name": "dashboard_delete", "description": "Delete a dashboard; its visualizations become standalone.", "inputSchema": mcpSchema(map[string]any{"dashboardId": map[string]any{"type": "string"}}, "dashboardId")},
-		{"name": "dashboard_visualization_create", "description": "Create a dataviz visualization (chart or KPI) with chartType, spec, JSON Schema dataContract and dataPrompt. Starts background data generation. Optionally attach to a dashboard.", "inputSchema": mcpSchema(map[string]any{
+		{"name": "dashboard_visualization_create", "description": "Create a dataviz visualization (chart or KPI) with chartType, spec, JSON Schema dataContract and dataPrompt. Starts background data generation. Optionally attach to a dashboard. dataContract must describe DatavizData: required labels (string array) and series (array of {name?, values: number[]}; candlestick uses candles), or required value for kpi. For pie use labels plus one series values, never row objects.", "inputSchema": mcpSchema(map[string]any{
 			"title":        map[string]any{"type": "string"},
 			"chartType":    map[string]any{"type": "string", "enum": []string{"bar", "stacked_bar", "percent_stacked_bar", "line", "area", "stacked_area", "pie", "scatter", "kpi", "candlestick", "waterfall"}},
 			"spec":         map[string]any{"type": "object"},
-			"dataContract": map[string]any{"type": "object"},
+			"dataContract": map[string]any{"type": "object", "description": "JSON Schema requiring labels and series (or value for kpi)"},
 			"dataPrompt":   map[string]any{"type": "string"},
 			"dashboardId":  map[string]any{"type": "string"},
 		}, "title", "chartType", "dataContract", "dataPrompt")},
-		{"name": "dashboard_visualization_update", "description": "Update visualization title, chart type, spec, contract or prompt. Changing contract or prompt regenerates data.", "inputSchema": mcpSchema(map[string]any{
+		{"name": "dashboard_visualization_update", "description": "Update visualization title, chart type, spec, contract or prompt. Changing contract or prompt regenerates data. dataContract must keep the DatavizData shape: labels and series (or value for kpi).", "inputSchema": mcpSchema(map[string]any{
 			"visualizationId": map[string]any{"type": "string"},
 			"title":           map[string]any{"type": "string"},
 			"chartType":       map[string]any{"type": "string"},
@@ -100,10 +100,10 @@ func (s *Server) MCPHTTP(w http.ResponseWriter, r *http.Request) {
 		if hasScope(r.Context(), "service") {
 			result = map[string]any{"tools": []map[string]any{{
 				"name": "dashboard_data_save", "readOnlyHint": false,
-				"description": "Validate and save the JSON data for one dashboard visualization. On a contract error the call is rejected with details; fix the data and call again (at most 3 rejections per chart).",
+				"description": "Validate and save the JSON data for one dashboard visualization. The data must be in DatavizData format: {labels: string[], series: [{name?, values: number[]}]} for charts (candlestick uses candles), or {value: ...} for kpi; row-shaped objects are rejected. On a validation error the call is rejected with details; fix the data and call again (at most 3 rejections per chart).",
 				"inputSchema": mcpSchema(map[string]any{
 					"visualizationId": map[string]any{"type": "string"},
-					"data":            map[string]any{"description": "JSON data matching the visualization dataContract"},
+					"data":            map[string]any{"description": "JSON data in DatavizData format matching the visualization dataContract"},
 				}, "visualizationId", "data"),
 			}}}
 		} else {
