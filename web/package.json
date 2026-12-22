@@ -10,7 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@green-on-grey/ui-kit": "1.40.0",
+    "@green-on-grey/ui-kit": "1.41.0",
     "@tanstack/react-query": "^5.103.2",
     "echarts": "^6.1.0",
     "i18next": "^26.4.2",

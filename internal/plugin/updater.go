@@ -137,9 +137,44 @@ func (s *Server) syncUpdaterAgent(ctx context.Context, st Settings) error {
 }
 
 func (s *Server) enqueueDashboard(owner, dashboardID uuid.UUID) error {
+	if _, err := s.pool.Exec(context.Background(), `UPDATE visualizations SET data_status='generating', updated_at=now()
+		WHERE dashboard_id=$1`, dashboardID); err != nil {
+		return err
+	}
 	_, err := s.pool.Exec(context.Background(), `INSERT INTO dashboard_refresh_jobs (owner_id, dashboard_id, kind, due_at)
 		VALUES ($1,$2,'dashboard',now())`, owner, dashboardID)
 	return err
+}
+
+// failQueuedJobs closes queued jobs when the dispatcher cannot start them, so
+// visualizations do not stay in the generating state forever.
+func (s *Server) failQueuedJobs(errText string) {
+	rows, err := s.pool.Query(context.Background(), `SELECT id, dashboard_id, visualization_id FROM dashboard_refresh_jobs WHERE state='queued'`)
+	if err != nil {
+		return
+	}
+	type pending struct {
+		id                 uuid.UUID
+		dashboardID, vizID *uuid.UUID
+	}
+	var jobs []pending
+	for rows.Next() {
+		var p pending
+		if rows.Scan(&p.id, &p.dashboardID, &p.vizID) == nil {
+			jobs = append(jobs, p)
+		}
+	}
+	rows.Close()
+	for _, j := range jobs {
+		_, _ = s.pool.Exec(context.Background(), `UPDATE dashboard_refresh_jobs SET state='error', error_text=$2, finished_at=now() WHERE id=$1`, j.id, errText)
+		if j.vizID != nil {
+			_, _ = s.pool.Exec(context.Background(), `UPDATE visualizations SET data_status=CASE WHEN data IS NULL OR data='null'::jsonb THEN 'error' ELSE 'stale' END,
+				last_error=$2, updated_at=now() WHERE id=$1`, *j.vizID, errText)
+		} else if j.dashboardID != nil {
+			_, _ = s.pool.Exec(context.Background(), `UPDATE visualizations SET data_status=CASE WHEN data IS NULL OR data='null'::jsonb THEN 'error' ELSE 'stale' END,
+				last_error=$2, updated_at=now() WHERE dashboard_id=$1`, *j.dashboardID, errText)
+		}
+	}
 }
 
 func (s *Server) enqueueVisualization(owner, vizID uuid.UUID) error {

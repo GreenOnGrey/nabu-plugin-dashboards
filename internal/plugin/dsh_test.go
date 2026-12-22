@@ -406,3 +406,59 @@ func TestServiceAgentRunsAndStats(t *testing.T) {
 		t.Fatalf("user token status %d", status)
 	}
 }
+
+// FTR.NAB.DSH-0002 R2: a new visualization goes below the existing ones at
+// x=0 and a dashboard refresh marks visualizations generating without dropping
+// their data.
+func TestCreateVisualizationLayoutAndDashboardRefreshStatus(t *testing.T) {
+	env := testEnvWith(t, nil)
+	ctx := context.Background()
+	uid := uuid.New()
+	dashboardID := uuid.New()
+	t.Cleanup(func() {
+		_, _ = env.pool.Exec(ctx, `DELETE FROM dashboard_refresh_jobs WHERE owner_id=$1`, uid)
+		_, _ = env.pool.Exec(ctx, `DELETE FROM visualizations WHERE owner_id=$1`, uid)
+		_, _ = env.pool.Exec(ctx, `DELETE FROM dashboards WHERE owner_id=$1`, uid)
+	})
+	if _, err := env.pool.Exec(ctx, `INSERT INTO dashboards (id, owner_id, title) VALUES ($1,$2,'Layout')`, dashboardID, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO visualizations (owner_id, dashboard_id, title, chart_type, spec, data_contract, data_prompt, data, data_status, layout_x, layout_y, layout_w, layout_h)
+		VALUES ($1,$2,'A','bar','{}','{}','', '{"labels":["x"],"series":[{"name":"s","values":[1]}]}', 'ready', 0, 0, 6, 4),
+		       ($1,$2,'B','bar','{}','{}','', NULL, 'ready', 6, 2, 6, 4)`, uid, dashboardID); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(env.cfg, env.pool)
+	contract := json.RawMessage(`{"type":"object","required":["labels","series"],"properties":{"labels":{"type":"array"},"series":{"type":"array"}}}`)
+	created, err := s.createVisualization(ctx, uid, struct {
+		Title        string
+		ChartType    string
+		Spec         json.RawMessage
+		DataContract json.RawMessage
+		DataPrompt   string
+		DashboardID  *uuid.UUID
+	}{Title: "C", ChartType: "bar", Spec: json.RawMessage(`{}`), DataContract: contract, DataPrompt: "p", DashboardID: &dashboardID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Layout.X != 0 || created.Layout.Y != 6 || created.Layout.W != 6 || created.Layout.H != 4 {
+		t.Fatalf("new visualization layout = %+v, want x=0 y=6 w=6 h=4", created.Layout)
+	}
+	var ay, by int
+	_ = env.pool.QueryRow(ctx, `SELECT layout_y FROM visualizations WHERE dashboard_id=$1 AND title='A'`, dashboardID).Scan(&ay)
+	_ = env.pool.QueryRow(ctx, `SELECT layout_y FROM visualizations WHERE dashboard_id=$1 AND title='B'`, dashboardID).Scan(&by)
+	if ay != 0 || by != 2 {
+		t.Fatalf("existing layouts changed: A.y=%d B.y=%d", ay, by)
+	}
+	if err := s.enqueueDashboard(uid, dashboardID); err != nil {
+		t.Fatal(err)
+	}
+	var dataStatus string
+	var hasData bool
+	if err := env.pool.QueryRow(ctx, `SELECT data_status, data IS NOT NULL FROM visualizations WHERE dashboard_id=$1 AND title='A'`, dashboardID).Scan(&dataStatus, &hasData); err != nil {
+		t.Fatal(err)
+	}
+	if dataStatus != "generating" || !hasData {
+		t.Fatalf("after enqueue: status=%q hasData=%v, want generating with data kept", dataStatus, hasData)
+	}
+}
