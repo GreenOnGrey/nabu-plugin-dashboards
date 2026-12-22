@@ -103,9 +103,9 @@ async function call<T>(ctx: PluginHostContext, base: string, method: string, pat
   return data as T;
 }
 
-function IconButton({ name, label, onClick, disabled }: { name: string; label: string; onClick: () => void; disabled?: boolean }) {
+function IconButton({ name, label, onClick, disabled, active }: { name: string; label: string; onClick: () => void; disabled?: boolean; active?: boolean }) {
   return (
-    <button type="button" className="btn sm pd-iconbtn" aria-label={label} title={label} onClick={onClick} disabled={disabled}>
+    <button type="button" className={`btn sm pd-iconbtn${active ? " on" : ""}`} aria-label={label} title={label} onClick={onClick} disabled={disabled}>
       <Icon name={name as never} size={15} />
     </button>
   );
@@ -141,6 +141,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [editMode, setEditMode] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
   const [full, setFull] = useState<Visualization | null>(null);
   const [chatCollapsed, setChatCollapsedState] = useState(readChatCollapsed);
@@ -184,7 +185,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   }, [ctx]);
 
   useEffect(() => { void loadList(); }, [loadList]);
-  useEffect(() => { if (selected) void loadDetail(selected); else setDetail(null); }, [selected, loadDetail]);
+  useEffect(() => { setEditMode(false); if (selected) void loadDetail(selected); else setDetail(null); }, [selected, loadDetail]);
   useEffect(() => {
     if (!selected) return;
     const timer = setInterval(() => { void loadDetail(selected); }, 4000);
@@ -236,6 +237,14 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     });
     setDetail({ ...detail, visualizations: vizs });
     await saveLayout(vizs);
+  };
+
+  const removeVisualization = async (vizID: string) => {
+    if (!selected) return;
+    try {
+      await call(ctx, API, "DELETE", `/visualizations/${vizID}`);
+      await loadDetail(selected);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   };
 
   const patchAgent = useCallback(async (body: { name?: string; tone?: string; model?: { connectionId: string; model: string } | null }) => {
@@ -358,6 +367,10 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
               <span style={{ flex: 1 }} />
               {detail.permissions.canRefresh && <IconButton name="refresh" label={t("dsh.refresh")} onClick={() => void refresh()} />}
               {detail.permissions.canEdit && <IconButton name="gear" label={t("dsh.settings")} onClick={() => setSettingsOpen(true)} />}
+              {detail.permissions.canEdit && (
+                <IconButton name="edit" label={editMode ? t("dsh.editDone") : t("dsh.edit")}
+                  active={editMode} onClick={() => setEditMode((v) => !v)} />
+              )}
             </header>
             {detail.dashboard.lastError && (
               <div className="pd-banner error" role="alert">
@@ -366,31 +379,40 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
               </div>
             )}
             {detail.visualizations.length ? (
-              <DashboardGrid
-                items={detail.visualizations.map((v) => ({ id: v.id, ...v.layout }))}
-                readOnly={!detail.permissions.canEdit}
-                onChange={(items: { id: string; x: number; y: number; w: number; h: number }[]) => void saveLayoutItems(items)}
-              >
-                {(item: { id: string; x: number; y: number; w: number; h: number }) => {
-                  const v = detail.visualizations.find((x) => x.id === item.id)!;
-                  return (
-                    <article className="pd-card">
-                      <div className="pd-card-head">
-                        <b>{v.title}</b>
-                        {v.dataStatus !== "ready" && <span className={`pd-badge ${v.dataStatus}`}>{statusLabel(t, v.dataStatus)}</span>}
-                      </div>
-                      <DataChart v={v} />
-                      <div className="pd-card-foot">
-                        <small>{v.lastRefreshedAt ? new Date(v.lastRefreshedAt).toLocaleString(ctx.locale) : t("dsh.never")}</small>
-                        <span className="pd-card-actions">
-                          {detail.permissions.canEdit && <IconButton name="refresh" label={t("dsh.refresh")} onClick={() => void call(ctx, API, "POST", `/visualizations/${v.id}/refresh`).then(() => loadDetail(detail.dashboard.id)).catch((e) => setError(String(e)))} />}
-                          <IconButton name="out" label={t("dsh.open")} onClick={() => setFull(v)} />
-                        </span>
-                      </div>
-                    </article>
-                  );
-                }}
-              </DashboardGrid>
+              <div className={editMode ? "pd-grid-edit" : undefined}>
+                <DashboardGrid
+                  items={detail.visualizations.map((v) => ({ id: v.id, ...v.layout }))}
+                  readOnly={!detail.permissions.canEdit || !editMode}
+                  onChange={(items: { id: string; x: number; y: number; w: number; h: number }[]) => void saveLayoutItems(items)}
+                >
+                  {(item: { id: string; x: number; y: number; w: number; h: number }) => {
+                    const v = detail.visualizations.find((x) => x.id === item.id)!;
+                    return (
+                      <article className="pd-card">
+                        {editMode && detail.permissions.canEdit && (
+                          <button type="button" className="pd-card-del" aria-label={t("dsh.delete")} title={t("dsh.delete")}
+                            draggable={false} onMouseDown={(e) => e.stopPropagation()} onDragStart={(e) => e.preventDefault()}
+                            onClick={(e) => { e.stopPropagation(); void removeVisualization(v.id); }}>
+                            <Icon name="trash" size={14} />
+                          </button>
+                        )}
+                        <div className="pd-card-head">
+                          <b>{v.title}</b>
+                          {v.dataStatus !== "ready" && <span className={`pd-badge ${v.dataStatus}`}>{statusLabel(t, v.dataStatus)}</span>}
+                        </div>
+                        <DataChart v={v} />
+                        <div className="pd-card-foot">
+                          <small>{v.lastRefreshedAt ? new Date(v.lastRefreshedAt).toLocaleString(ctx.locale) : t("dsh.never")}</small>
+                          <span className="pd-card-actions">
+                            {detail.permissions.canEdit && <IconButton name="refresh" label={t("dsh.refresh")} onClick={() => void call(ctx, API, "POST", `/visualizations/${v.id}/refresh`).then(() => loadDetail(detail.dashboard.id)).catch((e) => setError(String(e)))} />}
+                            <IconButton name="expand" label={t("dsh.open")} onClick={() => setFull(v)} />
+                          </span>
+                        </div>
+                      </article>
+                    );
+                  }}
+                </DashboardGrid>
+              </div>
             ) : (
               <div className="pd-empty-grid">
                 <Empty icon="chart" title={t("dsh.noVisualizations")}>{t("dsh.noVisualizationsHint")}</Empty>
@@ -458,22 +480,15 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
       )}
       {full && (
         <div className="pd-modal-bg" role="dialog" aria-modal="true" onClick={() => setFull(null)}>
-          <div className="pd-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="pd-modal pd-modal-full" onClick={(e) => e.stopPropagation()}>
             <header className="pd-head"><h2>{full.title}</h2><span style={{ flex: 1 }} /><IconButton name="x" label={t("dsh.close")} onClick={() => setFull(null)} /></header>
-            <DataChart v={full} height={360} />
+            <DataChart v={full} height={Math.max(280, Math.round((typeof window !== "undefined" ? window.innerHeight : 800) * 0.58))} />
             {detail?.permissions.canEdit && (full.dataPrompt || full.dataContract) && (
               <details className="pd-details">
                 <summary>{t("dsh.contract")}</summary>
                 {full.dataPrompt && <pre>{full.dataPrompt}</pre>}
                 {full.dataContract && <pre>{JSON.stringify(full.dataContract, null, 2)}</pre>}
               </details>
-            )}
-            {detail?.permissions.canEdit && (
-              <div className="pd-modal-actions">
-                <button type="button" className="btn sm" onClick={() => void call(ctx, API, "POST", `/visualizations/${full.id}/refresh`).then(() => { setFull(null); return loadDetail(detail.dashboard.id); }).catch((e) => setError(String(e)))}>{t("dsh.refresh")}</button>
-                {full.dashboardId && <button type="button" className="btn sm" onClick={() => void call(ctx, API, "PUT", `/visualizations/${full.id}/dashboard`, { dashboardId: null }).then(() => { setFull(null); return loadDetail(detail.dashboard.id); }).catch((e) => setError(String(e)))}>{t("dsh.detach")}</button>}
-                <button type="button" className="btn sm danger" onClick={() => void call(ctx, API, "DELETE", `/visualizations/${full.id}`).then(() => { setFull(null); return loadDetail(detail.dashboard.id); }).catch((e) => setError(String(e)))}>{t("dsh.delete")}</button>
-              </div>
             )}
           </div>
         </div>
