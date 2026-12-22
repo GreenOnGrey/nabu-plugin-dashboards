@@ -21,6 +21,7 @@ type CoreClaims struct {
 	Uid   string   `json:"uid"`
 	Exp   int64    `json:"exp"`
 	Scope []string `json:"scope"`
+	Conv  string   `json:"conv"`
 }
 
 type jwksCache struct {

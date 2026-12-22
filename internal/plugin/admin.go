@@ -94,6 +94,36 @@ func (s *Server) registerAdminRoutes(r chi.Router) {
 			}
 			st.DefaultInterval = iv
 		}
+		if raw, ok := body["thinkingOff"]; ok {
+			if json.Unmarshal(raw, &st.ThinkingOff) != nil {
+				writeErr(w, badCode(http.StatusUnprocessableEntity, "invalid_thinking_off", "thinkingOff must be boolean"))
+				return
+			}
+		}
+		if raw, ok := body["parallelDashboards"]; ok {
+			var n int
+			if json.Unmarshal(raw, &n) != nil || n < 1 || n > 100 {
+				writeErr(w, badCode(http.StatusUnprocessableEntity, "invalid_parallel", "parallelDashboards is between 1 and 100"))
+				return
+			}
+			st.ParallelDashboards = n
+		}
+		if raw, ok := body["dashboardTimeoutMinutes"]; ok {
+			var n int
+			if json.Unmarshal(raw, &n) != nil || n < 1 || n > 60 {
+				writeErr(w, badCode(http.StatusUnprocessableEntity, "invalid_timeout", "dashboardTimeoutMinutes is between 1 and 60"))
+				return
+			}
+			st.DashboardTimeoutMinutes = n
+		}
+		if st.DefaultModel == nil {
+			writeErr(w, badCode(http.StatusUnprocessableEntity, "invalid_model", "defaultModel is required"))
+			return
+		}
+		if err := s.syncUpdaterAgent(r.Context(), st); err != nil {
+			writeErr(w, err)
+			return
+		}
 		if err := s.saveSettings(r.Context(), st); err != nil {
 			writeErr(w, err)
 			return
@@ -113,7 +143,7 @@ func (s *Server) registerAdminRoutes(r chi.Router) {
 			for _, c := range list {
 				_, _ = s.pool.Exec(r.Context(), `UPDATE dashboards SET refresh_interval=$2, updated_at=now() WHERE id=$1`, c.id, st.DefaultInterval)
 				if d, _, _, err := s.getDashboard(r.Context(), c.owner, c.id); err == nil {
-					_ = s.syncCoreJob(r.Context(), d)
+					_ = s.rescheduleDashboard(r.Context(), *d)
 				}
 			}
 		}
@@ -221,7 +251,30 @@ func (s *Server) registerAdminRoutes(r chi.Router) {
 		for _, n := range dashCount {
 			kDash += n
 		}
-		// Chat messages stored locally do not carry token usage yet; count them in cost via runs if recorded.
+		// FTR.NAB.DSH-0002 R16: merge usage attributed to the plugin in the core
+		// ledger (personal agent generation and dashboard chat).
+		if usage, uerr := s.coreUsage(ctx, first.Format("2006-01-02"), next.Format("2006-01-02")); uerr == nil {
+			for _, u := range usage {
+				a := getUser(u.UserID)
+				d := byDay[u.Day]
+				if d == nil {
+					d = &statAgg{}
+					byDay[u.Day] = d
+				}
+				seenUsers[u.UserID] = true
+				a.tokensIn += int(u.TokensIn)
+				a.tokensOut += int(u.TokensOut)
+				a.cost += u.CostUsd
+				d.tokensIn += int(u.TokensIn)
+				d.tokensOut += int(u.TokensOut)
+				d.cost += u.CostUsd
+				if u.Kind == "chat" {
+					a.costChat += u.CostUsd
+					d.costChat += u.CostUsd
+				}
+			}
+			kUsers = len(seenUsers)
+		}
 		emails := s.fetchEmails(ctx, byUser)
 		items := []map[string]any{}
 		for uid, a := range byUser {
@@ -290,6 +343,43 @@ func (s *Server) fetchEmails(ctx context.Context, byUser map[uuid.UUID]*statAgg)
 		return answer.Emails
 	}
 	return out
+}
+
+type coreUsageRow struct {
+	Day       string    `json:"day"`
+	UserID    uuid.UUID `json:"userId"`
+	Kind      string    `json:"kind"`
+	Calls     int       `json:"calls"`
+	TokensIn  int64     `json:"tokensIn"`
+	TokensOut int64     `json:"tokensOut"`
+	CostUsd   float64   `json:"costUsd"`
+}
+
+func (s *Server) coreUsage(ctx context.Context, from, to string) ([]coreUsageRow, error) {
+	if s.cfg.CoreURL == "" || s.cfg.Secret == "" {
+		return nil, fmt.Errorf("core is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		strings.TrimRight(s.cfg.CoreURL, "/")+"/internal/v1/plugins/dashboards/usage/daily?from="+from+"&to="+to, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("core usage returned HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Items []coreUsageRow `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
 }
 
 type statAgg struct {

@@ -9,7 +9,7 @@ export default defineConfig({
     federation({
       name: "nabu_plugin_dashboards",
       filename: "remoteEntry.js",
-      exposes: { "./routes": "./src/routes.tsx" },
+      exposes: { "./routes": "./src/routes.tsx", "./chat-cards": "./src/chat-cards.tsx" },
       shared: {
         react: { singleton: true, strictVersion: false },
         "react-dom": { singleton: true, strictVersion: false },
@@ -18,7 +18,7 @@ export default defineConfig({
         "@tanstack/react-query": { singleton: true, strictVersion: false },
         i18next: { singleton: true, strictVersion: false },
         "react-i18next": { singleton: true, strictVersion: false },
-        "@green-on-grey/ui-kit": { singleton: true, requiredVersion: "1.31.0" },
+        "@green-on-grey/ui-kit": { singleton: true, requiredVersion: "1.34.0" },
       },
       manifest: false,
       dts: false,

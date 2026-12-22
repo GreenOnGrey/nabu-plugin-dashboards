@@ -74,23 +74,13 @@ func (s *Server) JobHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"result": "ok"})
 		return
 	}
-	// FTR.NAB.DSH-0002 R9: a real dashboard refresh walks its visualizations;
-	// an empty payload keeps the stub idempotency check for old tests/jobs.
-	if userID != nil && len(in.Payload) > 0 {
-		var payload struct {
-			DashboardID uuid.UUID `json:"dashboardId"`
-		}
-		if json.Unmarshal(in.Payload, &payload) == nil && payload.DashboardID != uuid.Nil {
-			if _, err := s.pool.Exec(ctx, `UPDATE dashboard_job_runs SET state='running' WHERE run_id=$1`, in.RunID); err == nil {
-				if err := s.refreshDashboard(ctx, *userID, payload.DashboardID, in.RunID, "dashboard_refresh"); err != nil {
-					_, _ = s.pool.Exec(context.Background(), `UPDATE dashboard_job_runs SET state='error', finished_at=now() WHERE run_id=$1`, in.RunID)
-					s.jobsErr.Add(1)
-					errJSON(w, http.StatusInternalServerError, "job_failed", err.Error())
-					return
-				}
-				_, _ = s.pool.Exec(ctx, `UPDATE dashboard_job_runs SET state='ok', finished_at=now() WHERE run_id=$1`, in.RunID)
-			}
-		}
+	// FTR.NAB.DSH-0002: the core job wakes the plugin dispatcher, which runs
+	// due dashboards/visualizations through the dashboards-updater service agent.
+	if err := s.dispatchDue(ctx); err != nil {
+		_, _ = s.pool.Exec(context.Background(), `UPDATE dashboard_job_runs SET state='error', finished_at=now() WHERE run_id=$1`, in.RunID)
+		s.jobsErr.Add(1)
+		errJSON(w, http.StatusInternalServerError, "job_failed", err.Error())
+		return
 	}
 	s.jobsOK.Add(1)
 	writeJSON(w, map[string]any{"result": "ok"})

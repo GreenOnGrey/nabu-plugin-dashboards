@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { i18n as I18n } from "i18next";
 import { useTranslation } from "react-i18next";
-import { Icon, Empty } from "@green-on-grey/ui-kit";
-import { ChartView, type ChartData } from "./chart";
+import { Icon, Empty, DatavizChart, DashboardGrid, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
 import en from "./locales/en.json";
 import ru from "./locales/ru.json";
 import de from "./locales/de.json";
@@ -38,7 +37,7 @@ interface Dashboard {
 interface Visualization {
   id: string; title: string; chartType: string; dashboardId: string | null; dashboardTitle?: string | null;
   spec: Record<string, unknown>; layout: { x: number; y: number; w: number; h: number };
-  data?: ChartData | null; dataStatus: string; lastError?: string | null; lastRefreshedAt?: string | null;
+  data?: DatavizData | null; dataStatus: string; lastError?: string | null; lastRefreshedAt?: string | null;
   updatedAt: string; dataContract?: Record<string, unknown> | null; dataPrompt?: string; contractVersion?: number; promptVersion?: number;
 }
 interface DashboardDetail {
@@ -47,6 +46,7 @@ interface DashboardDetail {
 }
 interface Settings {
   defaultModel: ModelChoice | null; availableIntervals: string[]; defaultInterval: string;
+  thinkingOff: boolean; parallelDashboards: number; dashboardTimeoutMinutes: number;
 }
 interface StatsItem {
   userId: string; email: string; dashboards: number; dashboardRuns: number; okRuns: number; failedRuns: number;
@@ -102,10 +102,10 @@ function DataChart({ v, height = 220 }: { v: Visualization; height?: number }) {
   if (!v.data && v.dataStatus !== "ready") {
     return <div className="pd-placeholder">{v.lastError || t("dsh.noData")}</div>;
   }
-  if (v.dataStatus === "ready" && !v.data?.labels?.length && !v.data?.series?.length && v.data?.value === undefined && !v.data?.kpis?.length) {
+  if (v.dataStatus === "ready" && !v.data?.labels?.length && !v.data?.series?.length && v.data?.value === undefined && !((v.data as { kpis?: unknown[] } | null)?.kpis?.length)) {
     return <div className="pd-placeholder">{t("dsh.noData")}</div>;
   }
-  return <ChartView chartType={v.chartType} spec={v.spec} data={v.data} height={height} ariaLabel={v.title} />;
+  return <DatavizChart type={v.chartType as DatavizType} spec={v.spec} data={v.data} height={height} ariaLabel={v.title} />;
 }
 
 function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
@@ -121,7 +121,6 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatText, setChatText] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
-  const dragId = useRef<string | null>(null);
 
   const loadList = useCallback(async () => {
     try {
@@ -182,37 +181,15 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   };
 
-  const onDrop = (target: Visualization) => {
-    if (!detail || !dragId.current || dragId.current === target.id) return;
-    const vizs = detail.visualizations.map((v) => ({ ...v, layout: { ...v.layout } }));
-    const from = vizs.find((v) => v.id === dragId.current);
-    const to = vizs.find((v) => v.id === target.id);
-    dragId.current = null;
-    if (!from || !to) return;
-    [from.layout.x, from.layout.y, to.layout.x, to.layout.y] = [to.layout.x, to.layout.y, from.layout.x, from.layout.y];
+  const saveLayoutItems = async (items: { id: string; x: number; y: number; w: number; h: number }[]) => {
+    if (!selected || !detail) return;
+    const byId = new Map(items.map((it) => [it.id, it]));
+    const vizs = detail.visualizations.map((v) => {
+      const it = byId.get(v.id);
+      return it ? { ...v, layout: { x: it.x, y: it.y, w: it.w, h: it.h } } : v;
+    });
     setDetail({ ...detail, visualizations: vizs });
-    void saveLayout(vizs);
-  };
-
-  const startResize = (v: Visualization, e: React.PointerEvent) => {
-    if (!detail) return;
-    e.preventDefault();
-    const startX = e.clientX, startY = e.clientY, sw = v.layout.w, sh = v.layout.h;
-    const move = (ev: PointerEvent) => {
-      const w = Math.min(12, Math.max(2, Math.round(sw + (ev.clientX - startX) / 70)));
-      const h = Math.max(2, Math.round(sh + (ev.clientY - startY) / 60));
-      setDetail((d) => d ? { ...d, visualizations: d.visualizations.map((x) => x.id === v.id ? { ...x, layout: { ...x.layout, w, h } } : x) } : d);
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      setDetail((d) => {
-        if (d) void saveLayout(d.visualizations);
-        return d;
-      });
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    await saveLayout(vizs);
   };
 
   const sendChat = async () => {
@@ -264,34 +241,37 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
                 {detail.permissions.canRefresh && <button type="button" className="btn sm" onClick={() => void refresh()}>{t("dsh.retry")}</button>}
               </div>
             )}
-            <div className="pd-grid">
-              {detail.visualizations.map((v) => (
-                <article key={v.id} className="pd-card" style={{ gridColumn: `span ${Math.min(12, Math.max(1, v.layout?.w || 6))}` }}
-                  draggable={detail.permissions.canEdit}
-                  onDragStart={() => { dragId.current = v.id; }}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={() => onDrop(v)}>
-                  <div className="pd-card-head">
-                    <b>{v.title}</b>
-                    {v.dataStatus !== "ready" && <span className={`pd-badge ${v.dataStatus}`}>{statusLabel(t, v.dataStatus)}</span>}
-                  </div>
-                  <DataChart v={v} />
-                  <div className="pd-card-foot">
-                    <small>{v.lastRefreshedAt ? new Date(v.lastRefreshedAt).toLocaleString(ctx.locale) : t("dsh.never")}</small>
-                    <span className="pd-card-actions">
-                      {detail.permissions.canEdit && <IconButton name="refresh" label={t("dsh.refresh")} onClick={() => void call(ctx, API, "POST", `/visualizations/${v.id}/refresh`).then(() => loadDetail(detail.dashboard.id)).catch((e) => setError(String(e)))} />}
-                      <IconButton name="out" label={t("dsh.open")} onClick={() => setFull(v)} />
-                    </span>
-                  </div>
-                  {detail.permissions.canEdit && <button type="button" className="pd-resize" aria-label={t("dsh.resize")} onPointerDown={(e) => startResize(v, e)} />}
-                </article>
-              ))}
-              {!detail.visualizations.length && (
-                <div className="pd-empty-grid">
-                  <Empty icon="chart" title={t("dsh.noVisualizations")}>{t("dsh.noVisualizationsHint")}</Empty>
-                </div>
-              )}
-            </div>
+            {detail.visualizations.length ? (
+              <DashboardGrid
+                items={detail.visualizations.map((v) => ({ id: v.id, ...v.layout }))}
+                readOnly={!detail.permissions.canEdit}
+                onChange={(items: { id: string; x: number; y: number; w: number; h: number }[]) => void saveLayoutItems(items)}
+              >
+                {(item: { id: string; x: number; y: number; w: number; h: number }) => {
+                  const v = detail.visualizations.find((x) => x.id === item.id)!;
+                  return (
+                    <article className="pd-card">
+                      <div className="pd-card-head">
+                        <b>{v.title}</b>
+                        {v.dataStatus !== "ready" && <span className={`pd-badge ${v.dataStatus}`}>{statusLabel(t, v.dataStatus)}</span>}
+                      </div>
+                      <DataChart v={v} />
+                      <div className="pd-card-foot">
+                        <small>{v.lastRefreshedAt ? new Date(v.lastRefreshedAt).toLocaleString(ctx.locale) : t("dsh.never")}</small>
+                        <span className="pd-card-actions">
+                          {detail.permissions.canEdit && <IconButton name="refresh" label={t("dsh.refresh")} onClick={() => void call(ctx, API, "POST", `/visualizations/${v.id}/refresh`).then(() => loadDetail(detail.dashboard.id)).catch((e) => setError(String(e)))} />}
+                          <IconButton name="out" label={t("dsh.open")} onClick={() => setFull(v)} />
+                        </span>
+                      </div>
+                    </article>
+                  );
+                }}
+              </DashboardGrid>
+            ) : (
+              <div className="pd-empty-grid">
+                <Empty icon="chart" title={t("dsh.noVisualizations")}>{t("dsh.noVisualizationsHint")}</Empty>
+              </div>
+            )}
           </>
         )}
       </section>
@@ -357,8 +337,6 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
   const [settings, setSettings] = useState<Settings | null>(null);
   const [title, setTitle] = useState(detail.dashboard.title);
   const [interval, setIntervalValue] = useState(detail.dashboard.refreshInterval);
-  const [connectionId, setConnectionId] = useState(detail.dashboard.model?.connectionId ?? "");
-  const [model, setModel] = useState(detail.dashboard.model?.model ?? "");
   const [groupId, setGroupId] = useState(detail.dashboard.sharedWithGroup?.id ?? "");
   const [groups, setGroups] = useState<GroupOption[]>([]);
   const [busy, setBusy] = useState(false);
@@ -366,7 +344,7 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
 
   useEffect(() => {
     call<Settings>(ctx, ADMIN_API, "GET", "/settings").then(setSettings).catch(() => {
-      setSettings({ defaultModel: null, availableIntervals: ["1h", "1d", "1w"], defaultInterval: "1d" });
+      setSettings({ defaultModel: null, availableIntervals: ["1h", "1d", "1w"], defaultInterval: "1d", thinkingOff: false, parallelDashboards: 10, dashboardTimeoutMinutes: 5 });
     });
     call<{ items: GroupOption[] }>(ctx, API, "GET", "/groups").then((r) => setGroups(r.items ?? [])).catch(() => undefined);
   }, [ctx]);
@@ -374,11 +352,7 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
   const save = async () => {
     setBusy(true); setErr(null);
     try {
-      const body: Record<string, unknown> = {
-        title,
-        refreshInterval: interval,
-        model: connectionId.trim() && model.trim() ? { connectionId: connectionId.trim(), model: model.trim() } : null,
-      };
+      const body: Record<string, unknown> = { title, refreshInterval: interval };
       await call(ctx, API, "PATCH", `/dashboards/${detail.dashboard.id}`, body);
       await call(ctx, API, "PUT", `/dashboards/${detail.dashboard.id}/share`, { groupId: groupId.trim() || null });
       onSaved();
@@ -396,11 +370,6 @@ function DashboardSettings({ ctx, detail, onClose, onSaved }: { ctx: PluginHostC
           <select className="sel" value={interval} onChange={(e) => setIntervalValue(e.target.value as "1h" | "1d" | "1w")}>
             {(settings?.availableIntervals ?? ["1h", "1d", "1w"]).map((iv) => <option key={iv} value={iv}>{t(`dsh.intervals.${iv}`)}</option>)}
           </select>
-        </label>
-        <label className="pd-field"><span>{t("dsh.model")}</span>
-          <input className="inp" placeholder="connectionId" value={connectionId} onChange={(e) => setConnectionId(e.target.value)} />
-          <input className="inp" placeholder="model" value={model} onChange={(e) => setModel(e.target.value)} />
-          <small className="muted">{t("dsh.modelHint")}</small>
         </label>
         <label className="pd-field"><span>{t("dsh.share")}</span>
           {groups.length > 0 ? (
@@ -497,6 +466,13 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
             </select>
             <small className="muted">{t("dsh.intervalHint")}</small>
           </label>
+          <label className="pd-check"><input type="checkbox" checked={settings.thinkingOff} onChange={(e) => setSettings({ ...settings, thinkingOff: e.target.checked })} />{t("dsh.thinkingOff")}</label>
+          <label className="pd-field"><span>{t("dsh.parallel")}</span>
+            <input className="inp" type="number" min={1} max={100} value={settings.parallelDashboards} onChange={(e) => setSettings({ ...settings, parallelDashboards: Number(e.target.value) || 1 })} />
+          </label>
+          <label className="pd-field"><span>{t("dsh.timeout")}</span>
+            <input className="inp" type="number" min={1} max={60} value={settings.dashboardTimeoutMinutes} onChange={(e) => setSettings({ ...settings, dashboardTimeoutMinutes: Number(e.target.value) || 5 })} />
+          </label>
           <div className="pd-row">{saved && <span className="pd-badge ok">{t("dsh.saved")}</span>}<button type="button" className="btn primary sm" onClick={() => void save()}>{t("dsh.save")}</button></div>
         </div>
       )}
@@ -517,7 +493,7 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
               {stats.days.length > 0 && (
                 <div className="pd-panel">
                   <h3>{t("dsh.chart.cost")}</h3>
-                  <ChartView chartType="stacked_bar" spec={{ yAxis: "USD" }}
+                  <DatavizChart type="stacked_bar" spec={{ yAxis: "USD" }}
                     height={180} ariaLabel={t("dsh.chart.cost")}
                     data={{
                       labels: stats.days.map((d) => d.day.slice(8)),
@@ -527,7 +503,7 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
                       ],
                     }} />
                   <h3>{t("dsh.chart.tokens")}</h3>
-                  <ChartView chartType="line" spec={{ yAxis: "tokens" }} height={180} ariaLabel={t("dsh.chart.tokens")}
+                  <DatavizChart type="line" spec={{ yAxis: "tokens" }} height={180} ariaLabel={t("dsh.chart.tokens")}
                     data={{
                       labels: stats.days.map((d) => d.day.slice(8)),
                       series: [

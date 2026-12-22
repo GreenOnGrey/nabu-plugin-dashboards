@@ -27,15 +27,18 @@ type ModelChoice struct {
 }
 
 type Settings struct {
-	DefaultModel       *ModelChoice `json:"defaultModel"`
-	AvailableIntervals []string     `json:"availableIntervals"`
-	DefaultInterval    string       `json:"defaultInterval"`
+	DefaultModel            *ModelChoice `json:"defaultModel"`
+	AvailableIntervals      []string     `json:"availableIntervals"`
+	DefaultInterval         string       `json:"defaultInterval"`
+	ThinkingOff             bool         `json:"thinkingOff"`
+	ParallelDashboards      int          `json:"parallelDashboards"`
+	DashboardTimeoutMinutes int          `json:"dashboardTimeoutMinutes"`
 }
 
 var allIntervals = []string{"1h", "1d", "1w"}
 
 func defaultSettings() Settings {
-	return Settings{AvailableIntervals: []string{"1h", "1d", "1w"}, DefaultInterval: "1d"}
+	return Settings{AvailableIntervals: []string{"1h", "1d", "1w"}, DefaultInterval: "1d", ParallelDashboards: 10, DashboardTimeoutMinutes: 5}
 }
 
 type Share struct {
@@ -139,6 +142,12 @@ func (s *Server) settings(ctx context.Context) (Settings, error) {
 	}
 	if st.DefaultInterval == "" || !contains(st.AvailableIntervals, st.DefaultInterval) {
 		st.DefaultInterval = st.AvailableIntervals[0]
+	}
+	if st.ParallelDashboards <= 0 {
+		st.ParallelDashboards = 10
+	}
+	if st.DashboardTimeoutMinutes <= 0 {
+		st.DashboardTimeoutMinutes = 5
 	}
 	return st, nil
 }
@@ -376,7 +385,7 @@ func (s *Server) getVisualization(ctx context.Context, uid, id uuid.UUID) (*Visu
 	return &v, owner, true, nil
 }
 
-var chartTypes = map[string]bool{"bar": true, "stacked_bar": true, "line": true, "area": true, "pie": true, "scatter": true, "kpi": true}
+var chartTypes = map[string]bool{"bar": true, "stacked_bar": true, "line": true, "area": true, "pie": true, "scatter": true, "kpi": true, "candlestick": true, "waterfall": true}
 
 func validateChartSpec(chartType string, spec json.RawMessage) error {
 	if !chartTypes[chartType] {
@@ -500,27 +509,17 @@ func (s *Server) createDashboard(ctx context.Context, uid uuid.UUID, title strin
 		}
 		iv = *interval
 	}
-	if model != nil && (strings.TrimSpace(model.ConnectionID) == "" || strings.TrimSpace(model.Model) == "") {
-		return nil, badCode(http.StatusUnprocessableEntity, "invalid_model", "model needs connectionId and model")
-	}
+	_ = model
 	var id uuid.UUID
-	var connID *uuid.UUID
-	var modelName *string
-	if model != nil {
-		c, err := uuid.Parse(model.ConnectionID)
-		if err != nil {
-			return nil, badCode(http.StatusUnprocessableEntity, "invalid_model", "connectionId must be a UUID")
-		}
-		connID, modelName = &c, &model.Model
-	}
-	err = s.pool.QueryRow(ctx, `INSERT INTO dashboards (owner_id, title, refresh_interval, model_connection_id, model)
-		VALUES ($1,$2,$3,$4,$5) RETURNING id`, uid, title, iv, connID, modelName).Scan(&id)
+	tz := s.ownerTimezone(ctx, uid)
+	err = s.pool.QueryRow(ctx, `INSERT INTO dashboards (owner_id, title, refresh_interval, owner_timezone)
+		VALUES ($1,$2,$3,$4) RETURNING id`, uid, title, iv, tz).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
 	d, _, _, err := s.getDashboard(ctx, uid, id)
 	if err == nil {
-		_ = s.syncCoreJob(ctx, d)
+		_ = s.rescheduleDashboard(ctx, *d)
 	}
 	return d, err
 }
@@ -557,22 +556,6 @@ func (s *Server) updateDashboard(ctx context.Context, uid, id uuid.UUID, body ma
 		}
 		interval = &iv
 	}
-	var model *ModelChoice
-	clearModel := false
-	if raw, ok := body["model"]; ok {
-		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			clearModel = true
-		} else {
-			var m ModelChoice
-			if json.Unmarshal(raw, &m) != nil || strings.TrimSpace(m.ConnectionID) == "" || strings.TrimSpace(m.Model) == "" {
-				return nil, badCode(http.StatusUnprocessableEntity, "invalid_model", "model needs connectionId and model")
-			}
-			if _, err := uuid.Parse(m.ConnectionID); err != nil {
-				return nil, badCode(http.StatusUnprocessableEntity, "invalid_model", "connectionId must be a UUID")
-			}
-			model = &m
-		}
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -588,23 +571,12 @@ func (s *Server) updateDashboard(ctx context.Context, uid, id uuid.UUID, body ma
 			return nil, err
 		}
 	}
-	if model != nil {
-		cid, _ := uuid.Parse(model.ConnectionID)
-		if _, err := tx.Exec(ctx, `UPDATE dashboards SET model_connection_id=$2, model=$3, updated_at=now() WHERE id=$1`, id, cid, model.Model); err != nil {
-			return nil, err
-		}
-	}
-	if clearModel {
-		if _, err := tx.Exec(ctx, `UPDATE dashboards SET model_connection_id=NULL, model=NULL, updated_at=now() WHERE id=$1`, id); err != nil {
-			return nil, err
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	d, _, _, err := s.getDashboard(ctx, uid, id)
 	if err == nil && (interval != nil || title != nil) {
-		_ = s.syncCoreJob(ctx, d)
+		_ = s.rescheduleDashboard(ctx, *d)
 	}
 	return d, err
 }
@@ -626,9 +598,7 @@ func (s *Server) deleteDashboard(ctx context.Context, uid, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if jobID != nil {
-		s.coreDeleteJob(ctx, *jobID)
-	}
+	_ = jobID
 	return nil
 }
 
@@ -738,7 +708,7 @@ func (s *Server) createVisualization(ctx context.Context, uid uuid.UUID, in stru
 	if err != nil {
 		return nil, err
 	}
-	go s.generateVisualization(context.Background(), uid, id, "generation")
+	_ = s.enqueueVisualization(uid, id)
 	v, _, _, err := s.getVisualization(ctx, uid, id)
 	return v, err
 }
@@ -806,7 +776,7 @@ func (s *Server) updateVisualization(ctx context.Context, uid, id uuid.UUID, bod
 		return nil, err
 	}
 	if contractChanged || promptChanged {
-		go s.generateVisualization(context.Background(), uid, id, "generation")
+		_ = s.enqueueVisualization(uid, id)
 	}
 	out, _, _, err := s.getVisualization(ctx, uid, id)
 	return out, err
@@ -823,7 +793,24 @@ func (s *Server) deleteVisualization(ctx context.Context, uid, id uuid.UUID) err
 	if !owner {
 		return badCode(http.StatusForbidden, "dashboard_read_only", "only the owner can delete the visualization")
 	}
+	var title string
+	_ = s.pool.QueryRow(ctx, `SELECT title FROM visualizations WHERE id=$1`, id).Scan(&title)
+	var convs []uuid.UUID
+	if rows, err := s.pool.Query(ctx, `SELECT conversation_id FROM dashboard_cards WHERE visualization_id=$1`, id); err == nil {
+		for rows.Next() {
+			var c uuid.UUID
+			if rows.Scan(&c) == nil {
+				convs = append(convs, c)
+			}
+		}
+		rows.Close()
+	}
 	_, err = s.pool.Exec(ctx, `DELETE FROM visualizations WHERE id=$1`, id)
+	if err == nil {
+		for _, conv := range convs {
+			_, _ = s.upsertCard(ctx, uid, conv, id, map[string]any{"visualizationId": id, "title": title, "deleted": true})
+		}
+	}
 	return err
 }
 
@@ -1076,11 +1063,11 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 		if !owner {
 			return badCode(http.StatusForbidden, "dashboard_read_only", "only the owner can refresh")
 		}
-		runID, err := s.startDashboardRefresh(r.Context(), uid, id, "manual_dashboard", uuid.Nil)
-		if err != nil {
+		if err := s.enqueueDashboard(uid, id); err != nil {
 			return err
 		}
-		writeJSONStatus(w, http.StatusAccepted, map[string]any{"id": runID, "status": "running"})
+		go func() { _ = s.dispatchDue(context.Background()) }()
+		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "running"})
 		return nil
 	}))
 	r.Get("/dashboards/{id}/runs", handled(func(w http.ResponseWriter, r *http.Request) error {
@@ -1221,12 +1208,10 @@ func (s *Server) registerDashboardRoutes(r chi.Router) {
 		if !owner {
 			return badCode(http.StatusForbidden, "dashboard_read_only", "only the owner can refresh")
 		}
-		var status string
-		_ = s.pool.QueryRow(r.Context(), `SELECT data_status FROM visualizations WHERE id=$1`, id).Scan(&status)
-		if status == "generating" {
-			return badCode(http.StatusConflict, "refresh_in_progress", "refresh is already running")
+		if err := s.enqueueVisualization(uid, id); err != nil {
+			return err
 		}
-		go s.generateVisualization(context.Background(), uid, id, "manual_visualization")
+		go func() { _ = s.dispatchDue(context.Background()) }()
 		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "running"})
 		return nil
 	}))
