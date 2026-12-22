@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { i18n as I18n } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Icon, Empty, DatavizChart, DashboardGrid, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
-import { Chat, ChatLayout, type ChatMessage as KitChatMessage } from "@green-on-grey/ui-kit/chat";
+import { AgentButton, AgentSettingsMenu, Chat, ChatLayout, type ChatMessage as KitChatMessage } from "@green-on-grey/ui-kit/chat";
 import en from "./locales/en.json";
 import ru from "./locales/ru.json";
 import de from "./locales/de.json";
@@ -59,8 +59,18 @@ interface Stats {
   days: { day: string; costRefreshUsd: number; costChatUsd: number; tokensIn: number; tokensOut: number }[];
   items: StatsItem[];
 }
-interface ChatMessage { id: string; role: "user" | "assistant"; text: string; createdAt: string }
-interface AgentInfo { name?: string; tone?: string; model?: { name?: string } | null }
+interface ChatAttachmentInfo { id: string; fileName: string; mimeType?: string; size?: number }
+interface ChatMessage { id: string; role: "user" | "assistant"; text: string; createdAt: string; attachments?: ChatAttachmentInfo[] }
+interface CoreConfig { voice?: boolean; voiceMaxSeconds?: number; uploadMaxBytes?: number }
+interface AgentModel {
+  connectionId: string; model: string; name: string; connection: string;
+  caps: { image: boolean; reasoning: boolean; contextWindow: number };
+  price?: { input: number; output: number; cacheRead: number; cacheWrite?: number };
+}
+interface AgentInfo {
+  name: string; tone: string; model: AgentModel | null; defaultModel: AgentModel | null;
+  chosen: boolean; availableModels: AgentModel[]; context?: { tokens: number; window: number };
+}
 const TONE_ICONS: Record<string, string> = { business: "tBusiness", friendly: "tFriendly", brief: "tBrief", mentor: "tMentor" };
 
 const API = "/api/v1/plugins/dashboards";
@@ -75,10 +85,11 @@ function writeChatCollapsed(v: boolean): void {
 }
 
 async function call<T>(ctx: PluginHostContext, base: string, method: string, path: string, body?: unknown): Promise<T> {
+  const form = body instanceof FormData;
   const res = await ctx.apiFetch(base + path, {
     method,
-    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers: body !== undefined && !form ? { "Content-Type": "application/json" } : undefined,
+    body: body === undefined ? undefined : form ? body : JSON.stringify(body),
   });
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => undefined);
@@ -135,8 +146,13 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [agent, setAgent] = useState<AgentInfo | null>(null);
+  const [coreConfig, setCoreConfig] = useState<CoreConfig | null>(null);
+  const [apiBase, setApiBase] = useState("");
+  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
+  const uploadsRef = useRef<Record<string, ChatAttachmentInfo>>({});
   const selectedRef = useRef(selected);
   useEffect(() => { selectedRef.current = selected; }, [selected]);
+  const closeAgentMenu = useCallback(() => setAgentMenuOpen(false), []);
 
   const setChatCollapsed = useCallback((v: boolean) => {
     setChatCollapsedState(v);
@@ -180,6 +196,10 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   }, [selected, ctx]);
   useEffect(() => {
     call<AgentInfo>(ctx, "", "GET", "/api/v1/agent").then(setAgent).catch(() => undefined);
+    call<CoreConfig>(ctx, "", "GET", "/api/v1/config").then(setCoreConfig).catch(() => undefined);
+    fetch("/config.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null))
+      .then((cfg: { apiBaseUrl?: string } | null) => setApiBase((cfg?.apiBaseUrl ?? "").replace(/\/+$/, "")))
+      .catch(() => undefined);
   }, [ctx]);
 
   const createDashboard = async () => {
@@ -216,18 +236,58 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     await saveLayout(vizs);
   };
 
-  const sendChat = (text: string): Promise<void> => {
+  const patchAgent = useCallback(async (body: { name?: string; tone?: string; model?: { connectionId: string; model: string } | null }) => {
+    try {
+      setAgent((prev) => (prev ? { ...prev, ...(body.name ? { name: body.name } : {}), ...(body.tone ? { tone: body.tone } : {}) } : prev));
+      const updated = await call<AgentInfo>(ctx, "", "PATCH", "/api/v1/agent", body);
+      setAgent(updated);
+      setChatError(null);
+    } catch (e) {
+      setChatError(e instanceof Error ? e.message : String(e));
+    }
+  }, [ctx]);
+
+  const uploadFile = useCallback(async (file: File): Promise<{ id: string; fileName: string } | null> => {
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const data = await call<{ attachmentId: string }>(ctx, "", "POST", "/api/v1/attachments", form);
+      const meta: ChatAttachmentInfo = { id: data.attachmentId, fileName: file.name, mimeType: file.type || undefined, size: file.size };
+      uploadsRef.current[meta.id] = meta;
+      return { id: meta.id, fileName: meta.fileName };
+    } catch (e) {
+      setChatError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }, [ctx]);
+
+  const transcribe = useCallback(async (recording: Blob): Promise<string> => {
+    const form = new FormData();
+    form.append("file", recording, "voice.webm");
+    const data = await call<{ text?: string }>(ctx, "", "POST", "/api/v1/transcribe", form);
+    return data.text ?? "";
+  }, [ctx]);
+
+  const loadAttachment = useCallback(async (a: { id: string }): Promise<Blob> => {
+    const res = await ctx.apiFetch(`/api/v1/attachments/${a.id}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.blob();
+  }, [ctx]);
+
+  const sendChat = (text: string, attachmentIds: string[] = [], voice = false): Promise<void> => {
     const trimmed = text.trim();
     const dashboardId = selected;
-    if (!dashboardId || !trimmed || chatBusy) return Promise.resolve();
+    const attachments = attachmentIds.map((id) => uploadsRef.current[id]).filter((a): a is ChatAttachmentInfo => Boolean(a));
+    if (!dashboardId || (!trimmed && attachments.length === 0) || chatBusy) return Promise.resolve();
+    for (const id of attachmentIds) delete uploadsRef.current[id];
     const beforeIds = new Set(messages.map((m) => m.id));
-    const optimistic: ChatMessage = { id: `pending-${Date.now()}`, role: "user", text: trimmed, createdAt: new Date().toISOString() };
+    const optimistic: ChatMessage = { id: `pending-${Date.now()}`, role: "user", text: trimmed, createdAt: new Date().toISOString(), attachments: attachments.length ? attachments : undefined };
     setMessages((prev) => [...prev, optimistic]);
     setChatBusy(true);
     setChatError(null);
     void (async () => {
       try {
-        await call(ctx, API, "POST", `/chat/${dashboardId}/messages`, { text: trimmed });
+        await call(ctx, API, "POST", `/chat/${dashboardId}/messages`, { text: trimmed, attachmentIds, attachments, voice });
         const deadline = Date.now() + 3 * 60 * 1000;
         let latest: ChatMessage[] = [...messages, optimistic];
         while (Date.now() < deadline) {
@@ -346,7 +406,12 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
           <div className="pd-chat-inner">
             <div className="pd-chat-h">
               <div className="who">
-                <span className="pd-chat-av"><Icon name={(TONE_ICONS[agent?.tone ?? "business"] ?? "msg") as never} size={18} /></span>
+                {agent ? (
+                  <AgentButton icon={(TONE_ICONS[agent.tone] ?? "tBusiness") as never} label={t("agent.menu")}
+                    title={t(`tones.${agent.tone}`, { defaultValue: agent.tone })} expanded={agentMenuOpen} onClick={() => setAgentMenuOpen((v) => !v)} />
+                ) : (
+                  <span className="pd-chat-av"><Icon name="msg" size={18} /></span>
+                )}
                 <div style={{ minWidth: 0 }}>
                   <b>{agent?.name ?? t("dsh.chat")}</b>
                   {agent?.model?.name && <div className="small muted mono">{agent.model.name}</div>}
@@ -361,19 +426,37 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
                 </button>
               </div>
               <div className="pd-chat-ctx">{detail.dashboard.title}</div>
+              {agentMenuOpen && agent && (
+                <AgentSettingsMenu name={agent.name} value={agent.tone}
+                  options={Object.keys(TONE_ICONS).map((tone) => ({ key: tone, label: t(`tones.${tone}`, { defaultValue: tone }), icon: TONE_ICONS[tone] as never }))}
+                  models={{ available: agent.availableModels ?? [], model: agent.model, defaultModel: agent.defaultModel ?? null, chosen: !!agent.chosen, contextTokens: agent.context?.tokens ?? 0 }}
+                  onRename={(name) => void patchAgent({ name })} onPick={(tone) => void patchAgent({ tone })}
+                  onModel={(model) => void patchAgent({ model })} onClose={closeAgentMenu} />
+              )}
             </div>
             <ChatLayout narrow>
               <Chat
                 key={selected ?? "dashboard"}
                 agentName={agent?.name ?? t("dsh.chat")}
                 messages={[
-                  ...messages.map((m): KitChatMessage => ({ id: m.id, role: m.role, text: m.text, createdAt: m.createdAt, status: "done" })),
+                  ...messages.map((m): KitChatMessage => ({
+                    id: m.id, role: m.role, text: m.text, createdAt: m.createdAt, status: "done",
+                    attachments: m.attachments?.map((a) => ({
+                      id: a.id, fileName: a.fileName, mimeType: a.mimeType, size: a.size,
+                      href: `${apiBase}/api/v1/attachments/${a.id}`,
+                    })),
+                  })),
                   ...(chatBusy ? [{ id: "pending-assistant", role: "assistant" as const, text: "", createdAt: "1970-01-01T00:00:00.000Z", status: "streaming" as const }] : []),
                 ]}
                 busy={chatBusy}
                 historyError={chatError}
                 emptyHint={t("dsh.chatEmpty")}
-                onSend={(text) => sendChat(text)}
+                upload={coreConfig?.uploadMaxBytes ? { maxBytes: coreConfig.uploadMaxBytes } : undefined}
+                onUpload={uploadFile}
+                onTranscribe={coreConfig?.voice ? transcribe : undefined}
+                voiceMaxSeconds={coreConfig?.voiceMaxSeconds ?? 300}
+                loadAttachment={loadAttachment}
+                onSend={(text, attachmentIds, voice) => sendChat(text, attachmentIds, voice)}
               />
             </ChatLayout>
           </div>

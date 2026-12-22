@@ -369,23 +369,23 @@ func (s *Server) coreDeleteJob(ctx context.Context, jobID uuid.UUID) {
 // finishDashboardChat asks the personal agent and stores its answer after the
 // HTTP request has returned: the gateway timeout is 30 seconds, while a turn
 // of the agent may take longer.
-func (s *Server) finishDashboardChat(uid, dashboardID uuid.UUID, text string) {
+func (s *Server) finishDashboardChat(uid, dashboardID uuid.UUID, text string, attachmentIDs []string, voice bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	answer, err := s.answerDashboardChat(ctx, uid, dashboardID, text)
+	answer, err := s.answerDashboardChat(ctx, uid, dashboardID, text, attachmentIDs, voice)
 	if err != nil {
 		answer = fmt.Sprintf("The agent could not answer: %v", err)
 	}
 	_, _ = s.pool.Exec(ctx, `INSERT INTO dashboard_messages (user_id, dashboard_id, role, text) VALUES ($1,$2,'assistant',$3)`, uid, dashboardID, answer)
 }
 
-func (s *Server) answerDashboardChat(ctx context.Context, uid, dashboardID uuid.UUID, text string) (string, error) {
+func (s *Server) answerDashboardChat(ctx context.Context, uid, dashboardID uuid.UUID, text string, attachmentIDs []string, voice bool) (string, error) {
 	d, vizs, _, err := s.getDashboard(ctx, uid, dashboardID)
 	if err != nil || d == nil {
 		return "", badCode(http.StatusNotFound, "dashboard_not_found", "dashboard not found")
 	}
 	if s.cfg.CoreURL != "" && s.cfg.Secret != "" {
-		answer, err := s.coreAgentChat(ctx, uid, dashboardID, d.Title, text)
+		answer, err := s.coreAgentChat(ctx, uid, dashboardID, d.Title, text, attachmentIDs, voice)
 		if err != nil {
 			return "", err
 		}
@@ -421,7 +421,7 @@ func (s *Server) answerDashboardChat(ctx context.Context, uid, dashboardID uuid.
 
 // coreAgentChat uses the core personal-agent chat bridge: a dedicated hidden
 // topic per user+dashboard keeps the context and history of the conversation.
-func (s *Server) coreAgentChat(ctx context.Context, uid, dashboardID uuid.UUID, title, text string) (string, error) {
+func (s *Server) coreAgentChat(ctx context.Context, uid, dashboardID uuid.UUID, title, text string, attachmentIDs []string, voice bool) (string, error) {
 	base := strings.TrimRight(s.cfg.CoreURL, "/") + "/internal/v1/plugins/dashboards"
 	convID := ""
 	_ = s.pool.QueryRow(ctx, `SELECT conversation_id::text FROM dashboard_chats WHERE user_id=$1 AND dashboard_id=$2`, uid, dashboardID).Scan(&convID)
@@ -454,7 +454,7 @@ func (s *Server) coreAgentChat(ctx context.Context, uid, dashboardID uuid.UUID, 
 			"Use the dashboard_* tools to read or change it. To add a chart, call dashboard_visualization_create with dashboardId set to this dashboard; data generation runs in the background. " +
 			"Check the dashboard with dashboard_get before saying it is read-only.",
 	})
-	body, _ := json.Marshal(map[string]any{"text": text, "context": json.RawMessage(msgCtx)})
+	body, _ := json.Marshal(map[string]any{"text": text, "context": json.RawMessage(msgCtx), "attachmentIds": attachmentIDs, "voice": voice})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/users/"+uid.String()+"/conversations/"+convID+"/messages", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
