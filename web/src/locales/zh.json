@@ -97,6 +97,8 @@
     "deleteConfirm": "删除仪表板？其可视化内容将单独保留。",
     "edit": "编辑仪表板",
     "editDone": "完成编辑",
-    "deleted": "可视化已删除"
+    "deleted": "可视化已删除",
+    "deleteVisualization": "删除图表？",
+    "deleteVisualizationConfirm": "删除图表“{title}”？此操作无法撤销。"
   }
 }
