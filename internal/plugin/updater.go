@@ -421,7 +421,7 @@ func (s *Server) saveUpdaterData(ctx context.Context, uid uuid.UUID, raw json.Ra
 	if !owner {
 		return "the service agent may only update the owner's visualization", true
 	}
-	if err := validateData(v.DataContract, in.Data); err != nil {
+	if err := validateData(v.DataContract, in.Data, v.ChartType); err != nil {
 		n := 1
 		if cur, ok := s.saveAttempts.Load(id.String()); ok {
 			if c, ok := cur.(int); ok {

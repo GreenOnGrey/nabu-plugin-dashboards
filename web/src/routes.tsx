@@ -63,6 +63,17 @@ interface ChatAttachmentInfo { id: string; fileName: string; mimeType?: string; 
 interface ChatMessage {
   id: string; role: "user" | "assistant" | "note" | "event"; text: string; createdAt: string;
   attachments?: ChatAttachmentInfo[]; voice?: boolean; status?: string; errorText?: string | null;
+  replyTo?: string | null; card?: unknown;
+}
+
+/** The live answer of the agent or a synthetic placeholder; a card is not an answer. */
+export function hasLiveAssistant(messages: ChatMessage[]): boolean {
+  return messages.some((m) => m.role === "assistant" && !m.card && (m.status === "pending" || m.status === "streaming"));
+}
+
+/** The final answer to a user message: only the assistant message replying to it, not a card. */
+export function isFinalChatAnswer(m: ChatMessage, userMessageId: string): boolean {
+  return m.role === "assistant" && !m.card && m.replyTo === userMessageId && m.status !== "pending" && m.status !== "streaming";
 }
 interface CoreConfig { voice?: boolean; voiceMaxSeconds?: number; uploadMaxBytes?: number }
 interface AgentModel {
@@ -282,29 +293,30 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     const attachments = attachmentIds.map((id) => uploadsRef.current[id]).filter((a): a is ChatAttachmentInfo => Boolean(a));
     if (!dashboardId || (!trimmed && attachments.length === 0) || chatBusy) return Promise.resolve();
     for (const id of attachmentIds) delete uploadsRef.current[id];
-    const beforeIds = new Set(messages.filter((m) => m.role === "assistant").map((m) => m.id));
     const optimistic: ChatMessage = { id: `pending-${Date.now()}`, role: "user", text: trimmed, createdAt: new Date().toISOString(), attachments: attachments.length ? attachments : undefined, voice };
     setMessages((prev) => [...prev, optimistic]);
     setChatBusy(true);
     setChatError(null);
     void (async () => {
       try {
-        await call(ctx, API, "POST", `/chat/${dashboardId}/messages`, { text: trimmed, attachmentIds, voice });
+        const posted = await call<{ messageId?: string; message?: ChatMessage }>(ctx, API, "POST", `/chat/${dashboardId}/messages`, { text: trimmed, attachmentIds, voice });
+        const userMessageId = posted.messageId ?? posted.message?.id ?? optimistic.id;
         const deadline = Date.now() + 3 * 60 * 1000;
         let latest: ChatMessage[] = [...messages, optimistic];
+        let answer: ChatMessage | undefined;
         while (Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 1500));
           const r = await call<{ items: ChatMessage[] }>(ctx, API, "GET", `/chat/${dashboardId}/messages?limit=100`);
           latest = [...(r.items ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
           if (selectedRef.current === dashboardId) setMessages(latest);
-          if (latest.some((m) => m.role === "assistant" && !beforeIds.has(m.id) && m.status !== "pending" && m.status !== "streaming")) break;
+          answer = latest.find((m) => isFinalChatAnswer(m, userMessageId));
+          if (answer) break;
         }
-        const fresh = latest.filter((m) => m.role === "assistant" && !beforeIds.has(m.id));
-        if (fresh.length === 0 && selectedRef.current === dashboardId) {
+        if (!answer && selectedRef.current === dashboardId) {
           setChatError(t("dsh.chatTimeout"));
-        } else {
-          const failed = fresh.find((m) => m.status === "failed");
-          if (failed && selectedRef.current === dashboardId) setChatError(failed.errorText || t("dsh.chatError"));
+        } else if (answer && selectedRef.current === dashboardId) {
+          if (answer.status === "failed") setChatError(answer.errorText || t("dsh.chatError"));
+          else setChatError(null);
         }
       } catch (e) {
         if (selectedRef.current === dashboardId) setChatError(e instanceof Error ? e.message : String(e));
@@ -436,7 +448,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
                   href: `${apiBase}/api/v1/attachments/${a.id}`,
                 })),
               })),
-              ...(chatBusy ? [{ id: "pending-assistant", role: "assistant" as const, text: "", createdAt: "1970-01-01T00:00:00.000Z", status: "streaming" as const }] : []),
+              ...(chatBusy && !hasLiveAssistant(messages) ? [{ id: "pending-assistant", role: "assistant" as const, text: "", createdAt: "1970-01-01T00:00:00.000Z", status: "streaming" as const }] : []),
             ],
             busy: chatBusy,
             historyError: chatError,

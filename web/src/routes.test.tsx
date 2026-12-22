@@ -2,7 +2,7 @@ import { createInstance } from "i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import { describe, expect, it } from "vitest";
-import Routes, { type PluginHostContext } from "./routes";
+import Routes, { hasLiveAssistant, isFinalChatAnswer, type PluginHostContext } from "./routes";
 
 const i18n = createInstance();
 void i18n.init({ lng: "ru", resources: {}, interpolation: { escapeValue: false } });
@@ -39,5 +39,20 @@ describe("FTR.NAB.DSH-0002 admin dashboards section", () => {
     );
     expect(html).toContain("empty dashed");
     expect(html).toContain("Загрузка…");
+  });
+});
+
+describe("dashboard chat answer waiting", () => {
+  const base = { id: "m1", role: "assistant" as const, text: "", createdAt: "2026-01-01T00:00:00.000Z" };
+  it("ignores a card message and waits for the reply to the user message", () => {
+    expect(isFinalChatAnswer({ ...base, id: "card", status: "done", card: { pluginId: "dashboards" }, replyTo: null }, "u1")).toBe(false);
+    expect(isFinalChatAnswer({ ...base, id: "answer", status: "streaming", replyTo: "u1" }, "u1")).toBe(false);
+    expect(isFinalChatAnswer({ ...base, id: "answer", status: "done", replyTo: "u1" }, "u1")).toBe(true);
+    expect(isFinalChatAnswer({ ...base, id: "answer", status: "done", replyTo: "other" }, "u1")).toBe(false);
+  });
+  it("does not add a synthetic placeholder while a live assistant message exists", () => {
+    expect(hasLiveAssistant([{ ...base, status: "streaming" }])).toBe(true);
+    expect(hasLiveAssistant([{ ...base, status: "done" }])).toBe(false);
+    expect(hasLiveAssistant([{ ...base, status: "done", card: {} }])).toBe(false);
   });
 });

@@ -423,7 +423,7 @@ func validateContract(contract json.RawMessage) error {
 	return nil
 }
 
-func validateData(contract json.RawMessage, data json.RawMessage) error {
+func validateData(contract json.RawMessage, data json.RawMessage, chartTypes ...string) error {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return errors.New("data is empty")
 	}
@@ -450,26 +450,135 @@ func validateData(contract json.RawMessage, data json.RawMessage) error {
 		return fmt.Errorf("data does not match contract: %v", err)
 	}
 	var obj map[string]any
-	if err := json.Unmarshal(data, &obj); err != nil {
+	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
 		return fmt.Errorf("data must be a JSON object")
 	}
-	if series, ok := obj["series"].([]any); ok {
-		if len(series) > 8 {
-			return fmt.Errorf("too many series: %d (at most 8)", len(series))
+	chartType := "bar"
+	if len(chartTypes) > 0 && chartTypes[0] != "" {
+		chartType = chartTypes[0]
+	}
+	return validateDatavizData(chartType, obj)
+}
+
+// validateDatavizData checks that the data can be rendered by DatavizChart:
+// labels and series for charts (series[].values or series[].candles), value for
+// a KPI. Empty arrays are allowed when the contract permits an empty result.
+func validateDatavizData(chartType string, obj map[string]any) error {
+	require := func(key string) ([]any, error) {
+		raw, ok := obj[key]
+		if !ok {
+			return nil, fmt.Errorf("data must contain %q (DatavizData format: labels and series, or value for kpi)", key)
 		}
-		labels, _ := obj["labels"].([]any)
-		for i, raw := range series {
-			m, ok := raw.(map[string]any)
+		arr, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("data.%s must be an array", key)
+		}
+		return arr, nil
+	}
+	if chartType == "kpi" {
+		if _, ok := obj["value"]; !ok {
+			return fmt.Errorf("kpi data must contain \"value\"")
+		}
+		return nil
+	}
+	labels, err := require("labels")
+	if err != nil {
+		return err
+	}
+	series, err := require("series")
+	if err != nil {
+		return err
+	}
+	if len(series) > 8 {
+		return fmt.Errorf("too many series: %d (at most 8)", len(series))
+	}
+	for i, raw := range series {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("series %d must be an object", i+1)
+		}
+		if chartType == "candlestick" {
+			candles, ok := m["candles"].([]any)
 			if !ok {
-				continue
+				return fmt.Errorf("series %d must contain candles array (DatavizData format: series[].candles)", i+1)
 			}
-			vals, _ := m["values"].([]any)
-			if len(vals) > 2000 {
-				return fmt.Errorf("series %d has %d points (at most 2000)", i+1, len(vals))
+			if len(candles) > 2000 {
+				return fmt.Errorf("series %d has %d points (at most 2000)", i+1, len(candles))
 			}
-			if len(labels) > 0 && len(vals) > 0 && len(labels) != len(vals) {
-				return fmt.Errorf("series %d has %d values for %d labels", i+1, len(vals), len(labels))
+			for j, c := range candles {
+				candle, ok := c.(map[string]any)
+				if !ok {
+					return fmt.Errorf("series %d candle %d must be an object", i+1, j+1)
+				}
+				for _, k := range []string{"open", "high", "low", "close"} {
+					v, ok := candle[k].(float64)
+					if !ok || v != v {
+						return fmt.Errorf("series %d candle %d must contain numeric %s", i+1, j+1, k)
+					}
+				}
 			}
+			if len(labels) > 0 && len(candles) > 0 && len(labels) != len(candles) {
+				return fmt.Errorf("series %d has %d candles for %d labels", i+1, len(candles), len(labels))
+			}
+			continue
+		}
+		vals, ok := m["values"].([]any)
+		if !ok {
+			return fmt.Errorf("series %d must contain values array (DatavizData format: series[].values)", i+1)
+		}
+		if len(vals) > 2000 {
+			return fmt.Errorf("series %d has %d points (at most 2000)", i+1, len(vals))
+		}
+		for j, v := range vals {
+			if chartType == "scatter" {
+				point, ok := v.([]any)
+				if !ok || len(point) != 2 {
+					return fmt.Errorf("series %d point %d must be [x, y]", i+1, j+1)
+				}
+				for _, n := range point {
+					if _, ok := n.(float64); !ok {
+						return fmt.Errorf("series %d point %d must be numeric [x, y]", i+1, j+1)
+					}
+				}
+			} else if v != nil {
+				if _, ok := v.(float64); !ok {
+					return fmt.Errorf("series %d value %d must be a number or null", i+1, j+1)
+				}
+			}
+		}
+		if chartType != "scatter" && len(labels) > 0 && len(vals) > 0 && len(labels) != len(vals) {
+			return fmt.Errorf("series %d has %d values for %d labels", i+1, len(vals), len(labels))
+		}
+	}
+	return nil
+}
+
+// validateVisualizationContract ensures the JSON Schema describes the canonical
+// DatavizData shape for the chart type.
+func validateVisualizationContract(chartType string, contract json.RawMessage) error {
+	var obj map[string]any
+	if err := json.Unmarshal(contract, &obj); err != nil {
+		return badCode(http.StatusUnprocessableEntity, "invalid_contract", "dataContract must be a JSON object")
+	}
+	props, _ := obj["properties"].(map[string]any)
+	req := map[string]bool{}
+	if arr, ok := obj["required"].([]any); ok {
+		for _, raw := range arr {
+			if name, ok := raw.(string); ok {
+				req[name] = true
+			}
+		}
+	}
+	need := []string{"labels", "series"}
+	if chartType == "kpi" {
+		need = []string{"value"}
+	}
+	for _, key := range need {
+		if _, ok := props[key]; !ok {
+			return badCode(http.StatusUnprocessableEntity, "invalid_contract", fmt.Sprintf("dataContract must describe DatavizData: missing property %q", key))
+		}
+		if !req[key] {
+			return badCode(http.StatusUnprocessableEntity, "invalid_contract", fmt.Sprintf("dataContract must require %q", key))
 		}
 	}
 	return nil
@@ -690,6 +799,9 @@ func (s *Server) createVisualization(ctx context.Context, uid uuid.UUID, in stru
 	if err := validateContract(in.DataContract); err != nil {
 		return nil, err
 	}
+	if err := validateVisualizationContract(in.ChartType, in.DataContract); err != nil {
+		return nil, err
+	}
 	if in.DashboardID != nil {
 		owner, ok, err := s.canAccessDashboard(ctx, uid, *in.DashboardID)
 		if err != nil || !ok {
@@ -726,7 +838,7 @@ func (s *Server) updateVisualization(ctx context.Context, uid, id uuid.UUID, bod
 	spec := v.Spec
 	contract := v.DataContract
 	prompt := v.DataPrompt
-	contractChanged, promptChanged := false, false
+	contractChanged, promptChanged, chartTypeChanged, contractProvided := false, false, false, false
 	if raw, ok := body["title"]; ok {
 		var t string
 		if json.Unmarshal(raw, &t) != nil || strings.TrimSpace(t) == "" {
@@ -735,9 +847,11 @@ func (s *Server) updateVisualization(ctx context.Context, uid, id uuid.UUID, bod
 		title = strings.TrimSpace(t)
 	}
 	if raw, ok := body["chartType"]; ok {
+		prev := chartType
 		if json.Unmarshal(raw, &chartType) != nil || validateChartSpec(chartType, spec) != nil {
 			return nil, badCode(http.StatusUnprocessableEntity, "invalid_chart_spec", "unsupported chart type")
 		}
+		chartTypeChanged = prev != chartType
 	}
 	if raw, ok := body["spec"]; ok {
 		if err := validateChartSpec(chartType, raw); err != nil {
@@ -749,10 +863,16 @@ func (s *Server) updateVisualization(ctx context.Context, uid, id uuid.UUID, bod
 		if err := validateContract(raw); err != nil {
 			return nil, err
 		}
+		contractProvided = true
 		if !bytes.Equal(bytes.TrimSpace(raw), bytes.TrimSpace(v.DataContract)) {
 			contractChanged = true
 		}
 		contract = raw
+	}
+	if contractProvided || chartTypeChanged {
+		if err := validateVisualizationContract(chartType, contract); err != nil {
+			return nil, err
+		}
 	}
 	if raw, ok := body["dataPrompt"]; ok {
 		var p string
