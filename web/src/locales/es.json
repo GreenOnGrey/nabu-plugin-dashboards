@@ -25,7 +25,6 @@
     "send": "Send",
     "close": "Close",
     "contract": "Contract and prompt",
-    "detach": "Detach",
     "delete": "Delete",
     "name": "Title",
     "interval": "Refresh interval",
@@ -95,6 +94,8 @@
     "parallel": "Parallel dashboard refreshes",
     "timeout": "Timeout per dashboard, minutes",
     "chatError": "El agente no pudo responder.",
-    "deleteConfirm": "¿Eliminar el panel? Sus visualizaciones seguirán disponibles por separado."
+    "deleteConfirm": "¿Eliminar el panel? Sus visualizaciones seguirán disponibles por separado.",
+    "edit": "Editar panel",
+    "editDone": "Terminar edición"
   }
 }
