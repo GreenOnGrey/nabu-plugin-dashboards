@@ -30,7 +30,7 @@ func (c Config) Manifest() map[string]any {
 		"id": "dashboards", "name": "Dashboards", "version": v,
 		"apiVersion": "1",
 		"ui": map[string]any{
-			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.43.0",
+			"entry": "/plugins/dashboards/ui/remoteEntry.js", "uiKit": "1.45.0",
 			"sections":      []map[string]any{{"key": "dashboards", "labelKey": "nav.dashboards", "icon": "chart", "order": 50}},
 			"adminSections": []map[string]any{{"key": "dashboards-admin", "labelKey": "admin.dashboards.title", "icon": "chart"}},
 			"cards":         []map[string]any{{"key": "visualization", "export": "./chat-cards"}},

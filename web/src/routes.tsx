@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { i18n as I18n } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Icon, Empty, DatavizChart, DashboardGrid, Field, Select, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
-import { ChatLayout, ChatPanel, type ChatMessage as KitChatMessage } from "@green-on-grey/ui-kit/chat";
+import { ChatLayout, ChatPanel, type ChatMessage as KitChatMessage, type ChatStep } from "@green-on-grey/ui-kit/chat";
+import DashboardChatCard, { type DashboardCardPayload } from "./chat-cards";
 import en from "./locales/en.json";
 import ru from "./locales/ru.json";
 import de from "./locales/de.json";
@@ -60,10 +61,15 @@ interface Stats {
   items: StatsItem[];
 }
 interface ChatAttachmentInfo { id: string; fileName: string; mimeType?: string; size?: number }
+interface ToolStepInfo {
+  id: string; server?: string; tool?: string; summary?: string; status?: string;
+  subagents?: { task: number; description: string; state: "running" | "done" | "failed" | "timeout" | "aborted"; tools: number; error?: string; result?: string }[];
+}
+interface ChatCardInfo { pluginId?: string; cardId: string; cardKey?: string; payload: DashboardCardPayload }
 interface ChatMessage {
   id: string; role: "user" | "assistant" | "note" | "event"; text: string; createdAt: string;
   attachments?: ChatAttachmentInfo[]; voice?: boolean; status?: string; errorText?: string | null;
-  replyTo?: string | null; card?: unknown;
+  replyTo?: string | null; queued?: boolean; toolSteps?: ToolStepInfo[]; card?: ChatCardInfo | null;
 }
 
 /** The live answer of the agent or a synthetic placeholder; a card is not an answer. */
@@ -74,6 +80,30 @@ export function hasLiveAssistant(messages: ChatMessage[]): boolean {
 /** The final answer to a user message: only the assistant message replying to it, not a card. */
 export function isFinalChatAnswer(m: ChatMessage, userMessageId: string): boolean {
   return m.role === "assistant" && !m.card && m.replyTo === userMessageId && m.status !== "pending" && m.status !== "streaming";
+}
+
+/** The progress steps of an answer as the kit draws them (FTR.NAB.DSH-0002 design R12). */
+export function chatSteps(m: ChatMessage): ChatStep[] {
+  return (m.toolSteps ?? []).map((s) => {
+    const summary = s.summary ?? "";
+    const rest = summary.includes(" — ") ? summary.slice(summary.indexOf(" — ") + 3) : (s.tool ?? summary);
+    const status: ChatStep["status"] = s.status === "error" ? "error" : s.status === "running" ? "running" : "done";
+    return {
+      id: s.id, text: s.server ? `${s.server}: ${rest}` : rest, title: summary, status,
+      subagents: s.subagents,
+    };
+  });
+}
+
+/** The visualization card attached to a message of the dashboard chat. */
+export function chatCard(m: ChatMessage): ChatCardInfo | null {
+  const c = m.card;
+  return c && c.pluginId === "dashboards" && c.cardKey === "visualization" ? c : null;
+}
+
+/** History of the dashboard chat, oldest first. */
+export function sortChatMessages(items: ChatMessage[]): ChatMessage[] {
+  return [...items].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 interface CoreConfig { voice?: boolean; voiceMaxSeconds?: number; uploadMaxBytes?: number }
 interface AgentModel {
@@ -200,7 +230,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     try {
       const r = await call<DashboardDetail>(ctx, API, "GET", `/dashboards/${id}`);
       if (savingLayoutRef.current) return;
-      setDetail(r);
+      setDetail((prev) => (prev && JSON.stringify(prev) === JSON.stringify(r) ? prev : r));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -216,10 +246,30 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
   }, [selected, loadDetail]);
   useEffect(() => {
     if (!selected) { setMessages([]); return; }
+    let stopped = false;
     call<{ items: ChatMessage[] }>(ctx, API, "GET", `/chat/${selected}/messages?limit=100`)
-      .then((r) => setMessages([...(r.items ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt))))
+      .then((r) => { if (!stopped) setMessages(sortChatMessages(r.items ?? [])); })
       .catch(() => undefined);
+    return () => { stopped = true; };
   }, [selected, ctx]);
+  const chatLive = hasLiveAssistant(messages) || messages.some((m) => m.role === "user" && m.queued);
+  useEffect(() => {
+    if (!selected || chatBusy || !chatLive) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      try {
+        const r = await call<{ items: ChatMessage[] }>(ctx, API, "GET", `/chat/${selected}/messages?limit=100`);
+        if (stopped) return;
+        const list = sortChatMessages(r.items ?? []);
+        setMessages(list);
+        if (!hasLiveAssistant(list) && !list.some((m) => m.role === "user" && m.queued)) return;
+      } catch { /* keep polling */ }
+      if (!stopped) timer = setTimeout(() => void tick(), 1500);
+    };
+    timer = setTimeout(() => void tick(), 1500);
+    return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); };
+  }, [selected, ctx, chatBusy, chatLive]);
   useEffect(() => {
     call<AgentInfo>(ctx, "", "GET", "/api/v1/agent").then(setAgent).catch(() => undefined);
     call<CoreConfig>(ctx, "", "GET", "/api/v1/config").then(setCoreConfig).catch(() => undefined);
@@ -350,7 +400,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
     const trimmed = text.trim();
     const dashboardId = selected;
     const attachments = attachmentIds.map((id) => uploadsRef.current[id]).filter((a): a is ChatAttachmentInfo => Boolean(a));
-    if (!dashboardId || (!trimmed && attachments.length === 0) || chatBusy) return Promise.resolve();
+    if (!dashboardId || (!trimmed && attachments.length === 0) || chatBusy || chatLive) return Promise.resolve();
     for (const id of attachmentIds) delete uploadsRef.current[id];
     const optimistic: ChatMessage = { id: `pending-${Date.now()}`, role: "user", text: trimmed, createdAt: new Date().toISOString(), attachments: attachments.length ? attachments : undefined, voice };
     setMessages((prev) => [...prev, optimistic]);
@@ -366,7 +416,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
         while (Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 1500));
           const r = await call<{ items: ChatMessage[] }>(ctx, API, "GET", `/chat/${dashboardId}/messages?limit=100`);
-          latest = [...(r.items ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          latest = sortChatMessages(r.items ?? []);
           if (selectedRef.current === dashboardId) setMessages(latest);
           answer = latest.find((m) => isFinalChatAnswer(m, userMessageId));
           if (answer) break;
@@ -530,17 +580,23 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
           chat={{
             agentName: agent?.name ?? t("dsh.chat"),
             messages: [
-              ...messages.map((m): KitChatMessage => ({
-                id: m.id, role: m.role, text: m.text, createdAt: m.createdAt,
-                status: (m.status as KitChatMessage["status"]) ?? "done",
-                attachments: m.attachments?.map((a) => ({
-                  id: a.id, fileName: a.fileName, mimeType: a.mimeType, size: a.size,
-                  href: `${apiBase}/api/v1/attachments/${a.id}`,
-                })),
-              })),
-              ...(chatBusy && !hasLiveAssistant(messages) ? [{ id: "pending-assistant", role: "assistant" as const, text: "", createdAt: "1970-01-01T00:00:00.000Z", status: "streaming" as const }] : []),
+              ...messages.map((m): KitChatMessage => {
+                const card = chatCard(m);
+                return {
+                  id: m.id, role: m.role, text: card ? "" : m.text, createdAt: m.createdAt,
+                  status: (m.status as KitChatMessage["status"]) ?? "done",
+                  queued: m.queued,
+                  steps: chatSteps(m),
+                  content: card ? <DashboardChatCard card={card} locale={ctx.locale} apiFetch={ctx.apiFetch} /> : undefined,
+                  attachments: m.attachments?.map((a) => ({
+                    id: a.id, fileName: a.fileName, mimeType: a.mimeType, size: a.size,
+                    href: `${apiBase}/api/v1/attachments/${a.id}`,
+                  })),
+                };
+              }),
+              ...((chatBusy || chatLive) && !hasLiveAssistant(messages) ? [{ id: "pending-assistant", role: "assistant" as const, text: "", createdAt: "1970-01-01T00:00:00.000Z", status: "streaming" as const }] : []),
             ],
-            busy: chatBusy,
+            busy: chatBusy || chatLive,
             historyError: chatError,
             emptyHint: t("dsh.chatEmpty"),
             upload: coreConfig?.uploadMaxBytes ? { maxBytes: coreConfig.uploadMaxBytes } : undefined,
