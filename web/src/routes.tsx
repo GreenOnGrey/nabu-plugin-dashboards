@@ -409,7 +409,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
             onClick={() => { setSelected(d.id); setSideOpen(false); }} aria-current={selected === d.id}>
             <Icon name="chart" size={16} />
             <span className="nm">{d.title}</span>
-            <span className="sub">{d.sharedWithGroup ? t("dsh.shared") : statusLabel(t, d.status)}</span>
+            <span className="sub">{d.sharedWithGroup ? t("dsh.shared") : (d.lastError || d.status === "error" || d.status === "warning" || d.status === "stale") ? statusLabel(t, d.status) : t("dsh.personal")}</span>
           </button>
         ))}
         {!list.length && <div className="small muted" style={{ padding: "0 10px" }}>{t("dsh.emptyList")}</div>}
