@@ -145,7 +145,7 @@ export default function DashboardChatCard({ card, locale, apiFetch }: DashboardC
             <div className="pd-chart-wrap pd-chart-wrap-full">
               {hasData ? (
                 <DatavizChart type={(p.chartType || "bar") as DatavizType} data={data} spec={p.spec}
-                  height={Math.max(280, Math.round((typeof window !== "undefined" ? window.innerHeight : 800) * 0.58))} ariaLabel={p.title || "Visualization"} />
+                  fill ariaLabel={p.title || "Visualization"} />
               ) : (
                 <div className="pd-placeholder">{p.lastError || t("dsh.noData")}</div>
               )}
