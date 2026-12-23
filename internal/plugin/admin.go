@@ -272,6 +272,9 @@ func (s *Server) registerAdminRoutes(r chi.Router) {
 					a.costChat += u.CostUsd
 					d.costChat += u.CostUsd
 				}
+				kTokensIn += int(u.TokensIn)
+				kTokensOut += int(u.TokensOut)
+				kCost += u.CostUsd
 			}
 			kUsers = len(seenUsers)
 		}
