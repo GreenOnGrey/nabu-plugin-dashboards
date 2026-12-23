@@ -409,7 +409,7 @@ function UserDashboards({ ctx }: { ctx: PluginHostContext }) {
             onClick={() => { setSelected(d.id); setSideOpen(false); }} aria-current={selected === d.id}>
             <Icon name="chart" size={16} />
             <span className="nm">{d.title}</span>
-            <span className="sub">{d.sharedWithGroup ? t("dsh.shared") : statusLabel(t, d.status)}</span>
+            <span className="sub">{d.sharedWithGroup ? t("dsh.shared") : (d.lastError || d.status === "error" || d.status === "warning" || d.status === "stale") ? statusLabel(t, d.status) : t("dsh.personal")}</span>
           </button>
         ))}
         {!list.length && <div className="small muted" style={{ padding: "0 10px" }}>{t("dsh.emptyList")}</div>}
@@ -702,6 +702,9 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
   };
 
   if (!settings) return <div className="plugin-dashboards-page"><Empty icon="chart" title={t("dsh.adminTitle")}>{err || t("dsh.loading")}</Empty></div>;
+  const lng = ctx.locale;
+  const n = (v: number) => new Intl.NumberFormat(lng).format(v);
+  const usd = (v: number) => new Intl.NumberFormat(lng, { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(v);
   const modelOptions = connections.filter((c) => c.enabled !== false).flatMap((c) => (c.models ?? []).map((m) => ({ value: `${c.id}|${m.id}`, label: `${c.name} · ${m.name || m.id}` })));
   const modelValue = settings.defaultModel ? `${settings.defaultModel.connectionId}|${settings.defaultModel.model}` : "";
   const patchModel = (v: string) => {
@@ -764,7 +767,7 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
                 <div><b>{stats.kpis.dashboards ?? 0}</b><span>{t("dsh.kpi.dashboards")}</span></div>
                 <div><b>{stats.kpis.dashboardRuns ?? 0}</b><span>{t("dsh.kpi.runs")}</span></div>
                 <div><b>{stats.kpis.chartGenerations ?? 0}</b><span>{t("dsh.kpi.generations")}</span></div>
-                <div><b>${(stats.kpis.costUsd ?? 0).toFixed(2)}</b><span>{t("dsh.kpi.cost")}</span></div>
+                <div><b>{usd(stats.kpis.costUsd ?? 0)}</b><span>{t("dsh.kpi.cost")}</span></div>
               </div>
               {stats.days.length > 0 && (
                 <div className="pd-panel">
@@ -774,8 +777,8 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
                     data={{
                       labels: stats.days.map((d) => d.day.slice(8)),
                       series: [
-                        { name: t("dsh.chart.refresh"), values: stats.days.map((d) => d.costRefreshUsd) },
-                        { name: t("dsh.chart.chat"), values: stats.days.map((d) => d.costChatUsd) },
+                        { name: t("dsh.chart.refresh"), values: stats.days.map((d) => Number(d.costRefreshUsd.toFixed(2))) },
+                        { name: t("dsh.chart.chat"), values: stats.days.map((d) => Number(d.costChatUsd.toFixed(2))) },
                       ],
                     }} />
                   <h3>{t("dsh.chart.tokens")}</h3>
@@ -789,26 +792,28 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
                     }} />
                 </div>
               )}
-              <table className="tbl">
-                <thead><tr>
-                  <th>{t("dsh.table.user")}</th><th>{t("dsh.table.dashboards")}</th><th>{t("dsh.table.runs")}</th>
-                  <th>{t("dsh.table.generations")}</th><th>{t("dsh.table.tokens")}</th><th>{t("dsh.table.costRefresh")}</th>
-                  <th>{t("dsh.table.costChat")}</th><th>{t("dsh.table.total")}</th><th>{t("dsh.table.last")}</th>
-                </tr></thead>
-                <tbody>
-                  {stats.items.map((it) => (
-                    <tr key={it.userId}>
-                      <td><b>{it.email}</b></td><td>{it.dashboards}</td>
-                      <td>{it.okRuns} / {it.failedRuns}</td><td>{it.chartGenerations}</td>
-                      <td>{(it.tokensIn + it.tokensOut).toLocaleString()}</td>
-                      <td>${it.costRefreshUsd.toFixed(2)}</td><td>${it.costChatUsd.toFixed(2)}</td>
-                      <td><b>${it.costUsd.toFixed(2)}</b></td>
-                      <td>{it.lastRefreshAt ? new Date(it.lastRefreshAt).toLocaleString(ctx.locale) : "—"}</td>
-                    </tr>
-                  ))}
-                  {!stats.items.length && <tr><td colSpan={9} className="muted">{t("dsh.noStats")}</td></tr>}
-                </tbody>
-              </table>
+              <div className="nb-use-users">
+                <table className="t">
+                  <thead><tr>
+                    <th>{t("dsh.table.user")}</th><th>{t("dsh.table.dashboards")}</th><th>{t("dsh.table.runs")}</th>
+                    <th>{t("dsh.table.generations")}</th><th>{t("dsh.table.tokens")}</th><th>{t("dsh.table.costRefresh")}</th>
+                    <th>{t("dsh.table.costChat")}</th><th>{t("dsh.table.total")}</th><th>{t("dsh.table.last")}</th>
+                  </tr></thead>
+                  <tbody>
+                    {stats.items.map((it) => (
+                      <tr key={it.userId}>
+                        <td><b>{it.email}</b></td><td>{it.dashboards}</td>
+                        <td className="small nowrap">{it.okRuns} / {it.failedRuns}</td><td>{it.chartGenerations}</td>
+                        <td className="nowrap">{n(it.tokensIn + it.tokensOut)}</td>
+                        <td className="nowrap">{usd(it.costRefreshUsd)}</td><td className="nowrap">{usd(it.costChatUsd)}</td>
+                        <td className="nowrap"><b>{usd(it.costUsd)}</b></td>
+                        <td className="small nowrap">{it.lastRefreshAt ? new Date(it.lastRefreshAt).toLocaleString(ctx.locale) : "—"}</td>
+                      </tr>
+                    ))}
+                    {!stats.items.length && <tr><td colSpan={9} className="muted">{t("dsh.noStats")}</td></tr>}
+                  </tbody>
+                </table>
+              </div>
             </>
           )}
         </>

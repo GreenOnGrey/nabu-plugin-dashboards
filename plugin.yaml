@@ -4,7 +4,7 @@ version: 0.7.1
 apiVersion: "1"
 ui:
   entry: /plugins/dashboards/ui/remoteEntry.js
-  uiKit: 1.43.0
+  uiKit: 1.44.0
   sections:
     - { key: dashboards, labelKey: nav.dashboards, icon: chart, order: 50 }
   adminSections:
