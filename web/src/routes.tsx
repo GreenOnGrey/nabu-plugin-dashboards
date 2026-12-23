@@ -774,8 +774,8 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
                     data={{
                       labels: stats.days.map((d) => d.day.slice(8)),
                       series: [
-                        { name: t("dsh.chart.refresh"), values: stats.days.map((d) => d.costRefreshUsd) },
-                        { name: t("dsh.chart.chat"), values: stats.days.map((d) => d.costChatUsd) },
+                        { name: t("dsh.chart.refresh"), values: stats.days.map((d) => Number(d.costRefreshUsd.toFixed(2))) },
+                        { name: t("dsh.chart.chat"), values: stats.days.map((d) => Number(d.costChatUsd.toFixed(2))) },
                       ],
                     }} />
                   <h3>{t("dsh.chart.tokens")}</h3>
@@ -789,26 +789,28 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
                     }} />
                 </div>
               )}
-              <table className="tbl">
-                <thead><tr>
-                  <th>{t("dsh.table.user")}</th><th>{t("dsh.table.dashboards")}</th><th>{t("dsh.table.runs")}</th>
-                  <th>{t("dsh.table.generations")}</th><th>{t("dsh.table.tokens")}</th><th>{t("dsh.table.costRefresh")}</th>
-                  <th>{t("dsh.table.costChat")}</th><th>{t("dsh.table.total")}</th><th>{t("dsh.table.last")}</th>
-                </tr></thead>
-                <tbody>
-                  {stats.items.map((it) => (
-                    <tr key={it.userId}>
-                      <td><b>{it.email}</b></td><td>{it.dashboards}</td>
-                      <td>{it.okRuns} / {it.failedRuns}</td><td>{it.chartGenerations}</td>
-                      <td>{(it.tokensIn + it.tokensOut).toLocaleString()}</td>
-                      <td>${it.costRefreshUsd.toFixed(2)}</td><td>${it.costChatUsd.toFixed(2)}</td>
-                      <td><b>${it.costUsd.toFixed(2)}</b></td>
-                      <td>{it.lastRefreshAt ? new Date(it.lastRefreshAt).toLocaleString(ctx.locale) : "—"}</td>
-                    </tr>
-                  ))}
-                  {!stats.items.length && <tr><td colSpan={9} className="muted">{t("dsh.noStats")}</td></tr>}
-                </tbody>
-              </table>
+              <div className="nb-use-users">
+                <table className="t">
+                  <thead><tr>
+                    <th>{t("dsh.table.user")}</th><th>{t("dsh.table.dashboards")}</th><th>{t("dsh.table.runs")}</th>
+                    <th>{t("dsh.table.generations")}</th><th>{t("dsh.table.tokens")}</th><th>{t("dsh.table.costRefresh")}</th>
+                    <th>{t("dsh.table.costChat")}</th><th>{t("dsh.table.total")}</th><th>{t("dsh.table.last")}</th>
+                  </tr></thead>
+                  <tbody>
+                    {stats.items.map((it) => (
+                      <tr key={it.userId}>
+                        <td><b>{it.email}</b></td><td>{it.dashboards}</td>
+                        <td className="small nowrap">{it.okRuns} / {it.failedRuns}</td><td>{it.chartGenerations}</td>
+                        <td className="nowrap">{(it.tokensIn + it.tokensOut).toLocaleString()}</td>
+                        <td className="nowrap">${it.costRefreshUsd.toFixed(2)}</td><td className="nowrap">${it.costChatUsd.toFixed(2)}</td>
+                        <td className="nowrap"><b>${it.costUsd.toFixed(2)}</b></td>
+                        <td className="small nowrap">{it.lastRefreshAt ? new Date(it.lastRefreshAt).toLocaleString(ctx.locale) : "—"}</td>
+                      </tr>
+                    ))}
+                    {!stats.items.length && <tr><td colSpan={9} className="muted">{t("dsh.noStats")}</td></tr>}
+                  </tbody>
+                </table>
+              </div>
             </>
           )}
         </>
