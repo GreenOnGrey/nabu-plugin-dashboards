@@ -628,8 +628,9 @@ function DashboardSettings({ ctx, detail, onClose, onSaved, onDeleted }: {
   };
 
   return (
-    <div className="pd-modal-bg" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="pd-modal pd-settings" onClick={(e) => e.stopPropagation()}>
+    <>
+      <div className="pd-modal-bg" role="dialog" aria-modal="true" onClick={onClose}>
+        <div className="pd-modal pd-settings" onClick={(e) => e.stopPropagation()}>
         <header className="pd-head"><h2>{t("dsh.settings")}</h2><span style={{ flex: 1 }} /><IconButton name="x" label={t("dsh.close")} onClick={onClose} /></header>
         {err && <div className="pd-banner error">{err}</div>}
         <label className="pd-field"><span>{t("dsh.name")}</span><input className="inp" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
@@ -643,23 +644,30 @@ function DashboardSettings({ ctx, detail, onClose, onSaved, onDeleted }: {
             options={[{ value: "", label: t("dsh.notShared") }, ...groups.map((g) => ({ value: g.id, label: g.title || g.id }))]} />
           <small className="muted">{t("dsh.shareHint")}</small>
         </div>
-        {confirmDelete && (
-          <div className="pd-confirm" role="alertdialog" aria-label={t("dsh.deleteConfirm")}>
-            <div>{t("dsh.deleteConfirm")}</div>
-            <div className="pd-modal-actions">
-              <button type="button" className="btn sm" disabled={busy} onClick={() => setConfirmDelete(false)}>{t("dsh.cancel")}</button>
-              <button type="button" className="btn danger-fill sm" disabled={busy} onClick={() => void remove()}>{t("dsh.delete")}</button>
-            </div>
-          </div>
-        )}
         <div className="pd-settings-actions">
           <button type="button" className="btn danger sm pd-delete-btn" disabled={busy} onClick={() => setConfirmDelete(true)}>{t("dsh.delete")}</button>
           <span className="pd-grow" />
           <button type="button" className="btn sm" onClick={onClose}>{t("dsh.cancel")}</button>
           <button type="button" className="btn primary sm" disabled={busy} onClick={() => void save()}>{t("dsh.save")}</button>
         </div>
+        </div>
       </div>
-    </div>
+      {confirmDelete && (
+        <div className="pd-modal-bg pd-confirm-layer" role="dialog" aria-modal="true"
+          onClick={() => { if (!busy) setConfirmDelete(false); }}>
+          <div className="pd-modal pd-delete-modal" onClick={(e) => e.stopPropagation()}>
+            <header className="pd-head">
+              <h2>{t("dsh.deleteDashboard")}</h2>
+            </header>
+            <p className="small">{t("dsh.deleteConfirm")}</p>
+            <div className="pd-modal-actions">
+              <button type="button" className="btn sm" disabled={busy} onClick={() => setConfirmDelete(false)}>{t("dsh.cancel")}</button>
+              <button type="button" className="btn danger-fill sm" disabled={busy} onClick={() => void remove()}>{t("dsh.delete")}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
