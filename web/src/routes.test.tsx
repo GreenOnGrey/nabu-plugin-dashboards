@@ -2,7 +2,7 @@ import { createInstance } from "i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import { describe, expect, it } from "vitest";
-import Routes, { hasLiveAssistant, isFinalChatAnswer, type PluginHostContext } from "./routes";
+import Routes, { chatCard, chatSteps, hasLiveAssistant, isFinalChatAnswer, sortChatMessages, type PluginHostContext } from "./routes";
 
 const i18n = createInstance();
 void i18n.init({ lng: "ru", resources: {}, interpolation: { escapeValue: false } });
@@ -45,7 +45,7 @@ describe("FTR.NAB.DSH-0002 admin dashboards section", () => {
 describe("dashboard chat answer waiting", () => {
   const base = { id: "m1", role: "assistant" as const, text: "", createdAt: "2026-01-01T00:00:00.000Z" };
   it("ignores a card message and waits for the reply to the user message", () => {
-    expect(isFinalChatAnswer({ ...base, id: "card", status: "done", card: { pluginId: "dashboards" }, replyTo: null }, "u1")).toBe(false);
+    expect(isFinalChatAnswer({ ...base, id: "card", status: "done", card: { pluginId: "dashboards", cardId: "c1", cardKey: "visualization", payload: { visualizationId: "v1" } }, replyTo: null }, "u1")).toBe(false);
     expect(isFinalChatAnswer({ ...base, id: "answer", status: "streaming", replyTo: "u1" }, "u1")).toBe(false);
     expect(isFinalChatAnswer({ ...base, id: "answer", status: "done", replyTo: "u1" }, "u1")).toBe(true);
     expect(isFinalChatAnswer({ ...base, id: "answer", status: "done", replyTo: "other" }, "u1")).toBe(false);
@@ -53,6 +53,21 @@ describe("dashboard chat answer waiting", () => {
   it("does not add a synthetic placeholder while a live assistant message exists", () => {
     expect(hasLiveAssistant([{ ...base, status: "streaming" }])).toBe(true);
     expect(hasLiveAssistant([{ ...base, status: "done" }])).toBe(false);
-    expect(hasLiveAssistant([{ ...base, status: "done", card: {} }])).toBe(false);
+    expect(hasLiveAssistant([{ ...base, status: "done", card: { cardId: "c1", payload: { visualizationId: "v1" } } }])).toBe(false);
+  });
+});
+
+describe("dashboard chat progress and cards", () => {
+  const base = { id: "m1", role: "assistant" as const, text: "", createdAt: "2026-01-01T00:00:00.000Z" };
+  it("maps toolSteps into kit steps", () => {
+    const steps = chatSteps({ ...base, toolSteps: [{ id: "s1", server: "dashboards", tool: "dashboard_get", summary: "dashboards: dashboard_get — ok", status: "done" }] });
+    expect(steps).toEqual([{ id: "s1", text: "dashboards: ok", title: "dashboards: dashboard_get — ok", status: "done", subagents: undefined }]);
+  });
+  it("recognizes only dashboard visualization cards", () => {
+    expect(chatCard({ ...base, card: { pluginId: "dashboards", cardId: "v1", cardKey: "visualization", payload: { visualizationId: "v1" } } })?.cardId).toBe("v1");
+    expect(chatCard({ ...base, card: { pluginId: "other", cardId: "v1", cardKey: "visualization", payload: { visualizationId: "v1" } } })).toBeNull();
+  });
+  it("sorts history oldest first", () => {
+    expect(sortChatMessages([{ ...base, id: "b", createdAt: "2026-01-01T00:00:02.000Z" }, { ...base, id: "a", createdAt: "2026-01-01T00:00:01.000Z" }]).map((m) => m.id)).toEqual(["a", "b"]);
   });
 });
