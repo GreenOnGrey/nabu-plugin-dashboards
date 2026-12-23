@@ -64,46 +64,123 @@ func (s *Server) rescheduleDashboard(ctx context.Context, d Dashboard) error {
 	return err
 }
 
-// ensureDispatcherJob creates the single system job in core that wakes the plugin dispatcher.
-func (s *Server) ensureDispatcherJob(ctx context.Context) error {
+type coreJob struct {
+	ID       uuid.UUID  `json:"id"`
+	Kind     string     `json:"kind"`
+	UserID   *uuid.UUID `json:"userId,omitempty"`
+	Schedule *string    `json:"schedule,omitempty"`
+	State    string     `json:"state"`
+}
+
+func (s *Server) listCoreJobs(ctx context.Context, kind, state string) ([]coreJob, error) {
 	if s.cfg.CoreURL == "" || s.cfg.Secret == "" {
-		return nil
+		return nil, nil
 	}
-	var id uuid.UUID
-	_ = s.pool.QueryRow(ctx, `SELECT (value->>'dispatcherJobId')::uuid FROM plugin_settings WHERE key='dashboards'`).Scan(&id)
-	if id != uuid.Nil {
-		return nil
+	url := strings.TrimRight(s.cfg.CoreURL, "/") + "/internal/v1/plugins/dashboards/jobs"
+	sep := "?"
+	if kind != "" {
+		url += sep + "kind=" + kind
+		sep = "&"
 	}
+	if state != "" {
+		url += sep + "state=" + state
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("core job list returned HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Items []coreJob `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+func (s *Server) createDispatcherJob(ctx context.Context) (uuid.UUID, error) {
 	body, _ := json.Marshal(map[string]any{"kind": "dashboards.refresh", "schedule": "* * * * *", "payload": map[string]any{}})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		strings.TrimRight(s.cfg.CoreURL, "/")+"/internal/v1/plugins/dashboards/jobs", bytes.NewReader(body))
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("core job create returned HTTP %d", resp.StatusCode)
+		return uuid.Nil, fmt.Errorf("core job create returned HTTP %d", resp.StatusCode)
 	}
 	var out struct {
 		ID uuid.UUID `json:"id"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.ID == uuid.Nil {
-		return fmt.Errorf("core job create: bad answer")
+		return uuid.Nil, fmt.Errorf("core job create: bad answer")
 	}
-	st, _ := s.settings(ctx)
-	raw, _ := json.Marshal(map[string]any{
-		"defaultModel": st.DefaultModel, "availableIntervals": st.AvailableIntervals, "defaultInterval": st.DefaultInterval,
-		"thinkingOff": st.ThinkingOff, "parallelDashboards": st.ParallelDashboards,
-		"dashboardTimeoutMinutes": st.DashboardTimeoutMinutes, "dispatcherJobId": out.ID.String(),
-	})
-	_, _ = s.pool.Exec(ctx, `UPDATE plugin_settings SET value=$2, updated_at=now() WHERE key='dashboards'`, raw)
-	return nil
+	return out.ID, nil
+}
+
+func (s *Server) storeDispatcherJobID(ctx context.Context, id uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO plugin_settings (key, value, updated_at)
+		VALUES ('dashboards', jsonb_build_object('dispatcherJobId', $1::text), now())
+		ON CONFLICT (key) DO UPDATE SET
+			value = plugin_settings.value || jsonb_build_object('dispatcherJobId', $1::text),
+			updated_at = now()`, id.String())
+	return err
+}
+
+// ensureDispatcherJob keeps one system job in core that wakes the plugin dispatcher.
+func (s *Server) ensureDispatcherJob(ctx context.Context) error {
+	if s.cfg.CoreURL == "" || s.cfg.Secret == "" {
+		return nil
+	}
+	s.dispatcherMu.Lock()
+	defer s.dispatcherMu.Unlock()
+	st, err := s.settings(ctx)
+	if err != nil {
+		return err
+	}
+	if st.DispatcherJobID != "" {
+		if _, err := uuid.Parse(st.DispatcherJobID); err == nil {
+			return nil
+		}
+	}
+	jobs, err := s.listCoreJobs(ctx, "dashboards.refresh", "active")
+	if err != nil {
+		return err
+	}
+	var candidates []coreJob
+	for _, j := range jobs {
+		if j.Kind == "dashboards.refresh" && (j.UserID == nil || *j.UserID == uuid.Nil) {
+			candidates = append(candidates, j)
+		}
+	}
+	var id uuid.UUID
+	if len(candidates) > 0 {
+		id = candidates[0].ID
+		for _, j := range candidates[1:] {
+			s.coreDeleteJob(ctx, j.ID)
+		}
+	} else {
+		id, err = s.createDispatcherJob(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	return s.storeDispatcherJobID(ctx, id)
 }
 
 func (s *Server) syncUpdaterAgent(ctx context.Context, st Settings) error {

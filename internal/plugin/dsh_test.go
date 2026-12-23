@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,6 +260,146 @@ func TestRefreshJob(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(string(raw), `nabu_plugin_dashboards_jobs_total{result="ok"} 1`) ||
 		!strings.Contains(string(raw), `nabu_plugin_dashboards_jobs_total{result="error"}`) {
 		t.Fatalf("metrics: %d %s", status, raw)
+	}
+}
+
+// A missing plugin_settings row must not create a new core dispatcher job on
+// every loop tick: the plugin adopts one active job, cancels the duplicates and
+// stores its id so later ticks do nothing.
+func TestEnsureDispatcherJobSinglePersisted(t *testing.T) {
+	keepID := uuid.New()
+	dupID := uuid.New()
+	var mu sync.Mutex
+	jobs := []map[string]any{
+		{"id": keepID.String(), "kind": "dashboards.refresh", "state": "active"},
+		{"id": dupID.String(), "kind": "dashboards.refresh", "state": "active"},
+	}
+	posts := 0
+	var deleted []uuid.UUID
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		const base = "/internal/v1/plugins/dashboards/jobs"
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == base:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": jobs})
+		case r.Method == http.MethodPost && r.URL.Path == base:
+			posts++
+			id := uuid.New()
+			jobs = append(jobs, map[string]any{"id": id.String(), "kind": "dashboards.refresh", "state": "active"})
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id.String()})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, base+"/"):
+			id, err := uuid.Parse(strings.TrimPrefix(r.URL.Path, base+"/"))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			deleted = append(deleted, id)
+			for i, j := range jobs {
+				if j["id"] == id.String() {
+					jobs = append(jobs[:i], jobs[i+1:]...)
+					break
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(core.Close)
+
+	env := testEnvWith(t, func(c *Config) { c.CoreURL = core.URL; c.Secret = "secret" })
+	ctx := context.Background()
+	if _, err := env.pool.Exec(ctx, `DELETE FROM plugin_settings WHERE key='dashboards'`); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(env.cfg, env.pool)
+	if err := srv.ensureDispatcherJob(ctx); err != nil {
+		t.Fatalf("ensure dispatcher: %v", err)
+	}
+	if posts != 0 {
+		t.Fatalf("created %d jobs, want reuse of an existing one", posts)
+	}
+	if len(deleted) != 1 || deleted[0] != dupID {
+		t.Fatalf("deleted jobs: %v, want only duplicate %s", deleted, dupID)
+	}
+	var raw []byte
+	if err := env.pool.QueryRow(ctx, `SELECT value FROM plugin_settings WHERE key='dashboards'`).Scan(&raw); err != nil {
+		t.Fatalf("settings row: %v", err)
+	}
+	var st Settings
+	if err := json.Unmarshal(raw, &st); err != nil || st.DispatcherJobID != keepID.String() {
+		t.Fatalf("stored dispatcherJobId: %+v (%s)", st, raw)
+	}
+	// A second tick sees the stored id and does not touch core.
+	if err := srv.ensureDispatcherJob(ctx); err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if posts != 0 || len(deleted) != 1 || len(jobs) != 1 {
+		t.Fatalf("second call: posts=%d deleted=%v jobs=%d", posts, deleted, len(jobs))
+	}
+}
+
+// With no stored id and no active dispatcher job, the plugin creates one and
+// saves its id even when the plugin_settings row does not exist yet.
+func TestEnsureDispatcherJobCreatesAndPersists(t *testing.T) {
+	var mu sync.Mutex
+	var jobs []map[string]any
+	posts := 0
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		const base = "/internal/v1/plugins/dashboards/jobs"
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == base:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": jobs})
+		case r.Method == http.MethodPost && r.URL.Path == base:
+			posts++
+			id := uuid.New()
+			jobs = append(jobs, map[string]any{"id": id.String(), "kind": "dashboards.refresh", "state": "active"})
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id.String()})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(core.Close)
+
+	env := testEnvWith(t, func(c *Config) { c.CoreURL = core.URL; c.Secret = "secret" })
+	ctx := context.Background()
+	if _, err := env.pool.Exec(ctx, `DELETE FROM plugin_settings WHERE key='dashboards'`); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(env.cfg, env.pool)
+	if err := srv.ensureDispatcherJob(ctx); err != nil {
+		t.Fatalf("ensure dispatcher: %v", err)
+	}
+	if err := srv.ensureDispatcherJob(ctx); err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if posts != 1 {
+		t.Fatalf("posted %d jobs, want one", posts)
+	}
+	var raw []byte
+	if err := env.pool.QueryRow(ctx, `SELECT value FROM plugin_settings WHERE key='dashboards'`).Scan(&raw); err != nil {
+		t.Fatalf("settings row: %v", err)
+	}
+	var st Settings
+	if err := json.Unmarshal(raw, &st); err != nil || len(jobs) != 1 || st.DispatcherJobID != jobs[0]["id"] {
+		t.Fatalf("stored settings %+v, jobs %v", st, jobs)
 	}
 }
 
