@@ -94,11 +94,12 @@
     "parallel": "Parallel dashboard refreshes",
     "timeout": "Timeout per dashboard, minutes",
     "chatError": "El agente no pudo responder.",
-    "deleteConfirm": "¿Eliminar el panel? Sus visualizaciones seguirán disponibles por separado.",
+    "deleteConfirm": "Tras eliminarla, el panel y sus visualizaciones no se podrán restaurar.",
     "edit": "Editar panel",
     "editDone": "Terminar edición",
     "deleted": "Visualización eliminada",
     "deleteVisualization": "¿Eliminar gráfico?",
-    "deleteVisualizationConfirm": "¿Eliminar el gráfico «{title}»? Esta acción no se puede deshacer."
+    "deleteVisualizationConfirm": "¿Eliminar el gráfico «{title}»? Esta acción no se puede deshacer.",
+    "deleteDashboard": "¿Eliminar el panel?"
   }
 }

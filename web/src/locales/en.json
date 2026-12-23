@@ -94,11 +94,12 @@
     "parallel": "Parallel dashboard refreshes",
     "timeout": "Timeout per dashboard, minutes",
     "chatError": "The agent could not answer.",
-    "deleteConfirm": "Delete dashboard? Its visualizations will remain available separately.",
+    "deleteConfirm": "After deletion, the dashboard and its visualizations cannot be restored.",
     "edit": "Edit dashboard",
     "editDone": "Done editing",
     "deleted": "Visualization deleted",
     "deleteVisualization": "Delete chart?",
-    "deleteVisualizationConfirm": "Delete chart “{title}”? This action cannot be undone."
+    "deleteVisualizationConfirm": "Delete chart “{title}”? This action cannot be undone.",
+    "deleteDashboard": "Delete dashboard?"
   }
 }

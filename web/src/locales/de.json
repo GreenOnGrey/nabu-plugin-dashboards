@@ -94,11 +94,12 @@
     "parallel": "Parallel dashboard refreshes",
     "timeout": "Timeout per dashboard, minutes",
     "chatError": "Der Agent konnte nicht antworten.",
-    "deleteConfirm": "Dashboard löschen? Seine Visualisierungen bleiben separat verfügbar.",
+    "deleteConfirm": "Nach dem Löschen können das Dashboard und seine Visualisierungen nicht wiederhergestellt werden.",
     "edit": "Dashboard bearbeiten",
     "editDone": "Bearbeitung beenden",
     "deleted": "Visualisierung gelöscht",
     "deleteVisualization": "Diagramm löschen?",
-    "deleteVisualizationConfirm": "Diagramm „{title}“ löschen? Diese Aktion kann nicht rückgängig gemacht werden."
+    "deleteVisualizationConfirm": "Diagramm „{title}“ löschen? Diese Aktion kann nicht rückgängig gemacht werden.",
+    "deleteDashboard": "Dashboard löschen?"
   }
 }
