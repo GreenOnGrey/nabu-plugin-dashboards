@@ -782,12 +782,12 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
                       ],
                     }} />
                   <h3>{t("dsh.chart.tokens")}</h3>
-                  <DatavizChart type="line" spec={{ yAxis: "tokens" }} height={180} ariaLabel={t("dsh.chart.tokens")}
+                  <DatavizChart type="line" spec={{ yAxis: t("dsh.table.tokens") }} height={180} ariaLabel={t("dsh.chart.tokens")}
                     data={{
                       labels: stats.days.map((d) => d.day.slice(8)),
                       series: [
-                        { name: "in", values: stats.days.map((d) => d.tokensIn) },
-                        { name: "out", values: stats.days.map((d) => d.tokensOut) },
+                        { name: t("dsh.chart.tokensIn"), values: stats.days.map((d) => d.tokensIn) },
+                        { name: t("dsh.chart.tokensOut"), values: stats.days.map((d) => d.tokensOut) },
                       ],
                     }} />
                 </div>

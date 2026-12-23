@@ -66,7 +66,9 @@
       "cost": "Cost by day",
       "refresh": "refresh",
       "chat": "chat",
-      "tokens": "Tokens by day"
+      "tokens": "Tokens by day",
+      "tokensIn": "incoming",
+      "tokensOut": "outgoing"
     },
     "table": {
       "user": "User",

@@ -34,6 +34,7 @@ type Settings struct {
 	ThinkingOff             bool         `json:"thinkingOff"`
 	ParallelDashboards      int          `json:"parallelDashboards"`
 	DashboardTimeoutMinutes int          `json:"dashboardTimeoutMinutes"`
+	DispatcherJobID         string       `json:"dispatcherJobId,omitempty"`
 }
 
 var allIntervals = []string{"1h", "1d", "1w"}
