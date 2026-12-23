@@ -62,7 +62,6 @@
 .pd-settings { width: min(520px, 96vw); display: flex; flex-direction: column; gap: 10px; }
 .pd-delete-modal { width: min(420px, 96vw); }
 .pd-confirm-layer { z-index: 60; }
-.pd-field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--text-2); }
 .pd-select { display: block; width: 100%; max-width: 100%; }
 .pd-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pd-check { display: flex; align-items: center; gap: 6px; }
