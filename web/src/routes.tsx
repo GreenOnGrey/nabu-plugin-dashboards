@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { i18n as I18n } from "i18next";
 import { useTranslation } from "react-i18next";
-import { Icon, Empty, DatavizChart, DashboardGrid, Select, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
+import { Icon, Empty, DatavizChart, DashboardGrid, Field, Select, type DatavizData, type DatavizType } from "@green-on-grey/ui-kit";
 import { ChatLayout, ChatPanel, type ChatMessage as KitChatMessage } from "@green-on-grey/ui-kit/chat";
 import en from "./locales/en.json";
 import ru from "./locales/ru.json";
@@ -632,17 +632,16 @@ function DashboardSettings({ ctx, detail, onClose, onSaved, onDeleted }: {
       <div className="pd-modal pd-settings" onClick={(e) => e.stopPropagation()}>
         <header className="pd-head"><h2>{t("dsh.settings")}</h2><span style={{ flex: 1 }} /><IconButton name="x" label={t("dsh.close")} onClick={onClose} /></header>
         {err && <div className="pd-banner error">{err}</div>}
-        <label className="pd-field"><span>{t("dsh.name")}</span><input className="inp" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
-        <div className="pd-field"><span>{t("dsh.interval")}</span>
+        <Field label={t("dsh.name")} flush><input className="inp" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+        <Field label={t("dsh.interval")} flush>
           <Select className="pd-select" value={interval} label={t("dsh.interval")}
             onChange={(v) => setIntervalValue(v as "1h" | "1d" | "1w")}
             options={(settings?.availableIntervals ?? ["1h", "1d", "1w"]).map((iv) => ({ value: iv, label: t(`dsh.intervals.${iv}`) }))} />
-        </div>
-        <div className="pd-field"><span>{t("dsh.share")}</span>
+        </Field>
+        <Field label={t("dsh.share")} hint={t("dsh.shareHint")} flush>
           <Select className="pd-select" value={groupId} label={t("dsh.share")} onChange={setGroupId}
             options={[{ value: "", label: t("dsh.notShared") }, ...groups.map((g) => ({ value: g.id, label: g.title || g.id }))]} />
-          <small className="muted">{t("dsh.shareHint")}</small>
-        </div>
+        </Field>
         {confirmDelete && (
           <div className="pd-confirm" role="alertdialog" aria-label={t("dsh.deleteConfirm")}>
             <div>{t("dsh.deleteConfirm")}</div>
@@ -713,13 +712,12 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
       {err && <div className="pd-banner error">{err}</div>}
       {tab === "settings" && (
         <div className="pd-panel">
-          <div className="pd-field"><span>{t("dsh.defaultModel")}</span>
+          <Field label={t("dsh.defaultModel")} hint={t("dsh.defaultModelHint")} flush>
             <Select className="pd-select" value={modelValue} label={t("dsh.defaultModel")} onChange={patchModel}
               options={[{ value: "", label: t("dsh.noDefaultModel") }, ...modelOptions]} />
             {!modelOptions.length && <input className="inp" placeholder="connectionId|model" value={modelValue} onChange={(e) => patchModel(e.target.value)} />}
-            <small className="muted">{t("dsh.defaultModelHint")}</small>
-          </div>
-          <div className="pd-field"><span>{t("dsh.availableIntervals")}</span>
+          </Field>
+          <Field label={t("dsh.availableIntervals")} flush>
             <div className="pd-row">
               {["1h", "1d", "1w"].map((iv) => {
                 const on = settings.availableIntervals.includes(iv);
@@ -730,20 +728,19 @@ function AdminDashboards({ ctx }: { ctx: PluginHostContext }) {
                 }} />{t(`dsh.intervals.${iv}`)}</label>;
               })}
             </div>
-          </div>
-          <div className="pd-field"><span>{t("dsh.defaultInterval")}</span>
+          </Field>
+          <Field label={t("dsh.defaultInterval")} hint={t("dsh.intervalHint")} flush>
             <Select className="pd-select" value={settings.defaultInterval} label={t("dsh.defaultInterval")}
               onChange={(v) => setSettings({ ...settings, defaultInterval: v })}
               options={settings.availableIntervals.map((iv) => ({ value: iv, label: t(`dsh.intervals.${iv}`) }))} />
-            <small className="muted">{t("dsh.intervalHint")}</small>
-          </div>
+          </Field>
           <label className="pd-check"><input type="checkbox" checked={settings.thinkingOff} onChange={(e) => setSettings({ ...settings, thinkingOff: e.target.checked })} />{t("dsh.thinkingOff")}</label>
-          <label className="pd-field"><span>{t("dsh.parallel")}</span>
+          <Field label={t("dsh.parallel")} flush>
             <input className="inp" type="number" min={1} max={100} value={settings.parallelDashboards} onChange={(e) => setSettings({ ...settings, parallelDashboards: Number(e.target.value) || 1 })} />
-          </label>
-          <label className="pd-field"><span>{t("dsh.timeout")}</span>
+          </Field>
+          <Field label={t("dsh.timeout")} flush>
             <input className="inp" type="number" min={1} max={60} value={settings.dashboardTimeoutMinutes} onChange={(e) => setSettings({ ...settings, dashboardTimeoutMinutes: Number(e.target.value) || 5 })} />
-          </label>
+          </Field>
           <div className="pd-row">{saved && <span className="pd-badge ok">{t("dsh.saved")}</span>}<button type="button" className="btn primary sm" onClick={() => void save()}>{t("dsh.save")}</button></div>
         </div>
       )}
