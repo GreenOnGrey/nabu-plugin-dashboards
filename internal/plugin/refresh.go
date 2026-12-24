@@ -133,6 +133,10 @@ func dataUserPrompt(v *Visualization, previousError string) string {
 }
 
 func (s *Server) recordRun(ctx context.Context, dashboardID, vizID *uuid.UUID, owner uuid.UUID, kind string, attempt int, status, errClass, errText string, reply *chatReply, model *string) {
+	s.recordRunForJob(ctx, uuid.Nil, dashboardID, vizID, owner, kind, attempt, status, errClass, errText, reply, model)
+}
+
+func (s *Server) recordRunForJob(ctx context.Context, jobID uuid.UUID, dashboardID, vizID *uuid.UUID, owner uuid.UUID, kind string, attempt int, status, errClass, errText string, reply *chatReply, model *string) {
 	var connID *uuid.UUID
 	var promptTokens, completionTokens int
 	var cost float64
@@ -152,10 +156,14 @@ func (s *Server) recordRun(ctx context.Context, dashboardID, vizID *uuid.UUID, o
 	if errClass != "" {
 		errClassPtr = &errClass
 	}
+	var jobRef *uuid.UUID
+	if jobID != uuid.Nil {
+		jobRef = &jobID
+	}
 	_, _ = s.pool.Exec(ctx, `INSERT INTO dashboard_refresh_runs
-		(dashboard_id, visualization_id, owner_id, kind, attempt, status, error_class, error_text, model, connection_id, tokens_in, tokens_out, cost_usd, finished_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now())`,
-		dashboardID, vizID, owner, kind, attempt, status, errClassPtr, errTextPtr, model, connID, promptTokens, completionTokens, cost)
+		(dashboard_id, visualization_id, owner_id, job_run_id, kind, attempt, status, error_class, error_text, model, connection_id, tokens_in, tokens_out, cost_usd, finished_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())`,
+		dashboardID, vizID, owner, jobRef, kind, attempt, status, errClassPtr, errTextPtr, model, connID, promptTokens, completionTokens, cost)
 }
 
 func (s *Server) generateVisualization(ctx context.Context, owner, vizID uuid.UUID, kind string) error {
