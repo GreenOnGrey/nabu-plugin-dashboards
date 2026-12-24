@@ -609,3 +609,78 @@ func TestCreateVisualizationLayoutAndDashboardRefreshStatus(t *testing.T) {
 		t.Fatalf("dashboard status while generating = %q (%q), want ok without error", status, errText)
 	}
 }
+
+// A successful background dashboard refresh is counted as a dashboard update,
+// not as a chart generation, in the admin statistics.
+func TestUpdaterRefreshRunStats(t *testing.T) {
+	env := testEnvWith(t, nil)
+	ctx := context.Background()
+	uid := uuid.New()
+	dashID := uuid.New()
+	vizID := uuid.New()
+	jobID := uuid.New()
+	t.Cleanup(func() {
+		_, _ = env.pool.Exec(ctx, `DELETE FROM dashboard_refresh_runs WHERE owner_id=$1`, uid)
+		_, _ = env.pool.Exec(ctx, `DELETE FROM dashboard_refresh_jobs WHERE owner_id=$1`, uid)
+		_, _ = env.pool.Exec(ctx, `DELETE FROM visualizations WHERE owner_id=$1`, uid)
+		_, _ = env.pool.Exec(ctx, `DELETE FROM dashboards WHERE owner_id=$1`, uid)
+	})
+	contract := `{"type":"object","required":["labels","series"],"properties":{"labels":{"type":"array","items":{"type":"string"}},"series":{"type":"array","items":{"type":"object","required":["values"],"properties":{"name":{"type":"string"},"values":{"type":"array","items":{"type":"number"}}}}}}}`
+	if _, err := env.pool.Exec(ctx, `INSERT INTO dashboards (id, owner_id, title) VALUES ($1,$2,'Stats')`, dashID, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO visualizations
+		(id, owner_id, dashboard_id, title, chart_type, spec, data_contract, data_prompt, data_status)
+		VALUES ($1,$2,$3,'A','bar','{}',$4,'p','generating')`, vizID, uid, dashID, contract); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO dashboard_refresh_jobs
+		(id, owner_id, dashboard_id, kind, state, started_at) VALUES ($1,$2,$3,'dashboard','running',now())`,
+		jobID, uid, dashID); err != nil {
+		t.Fatal(err)
+	}
+	admin := env.token(uuid.Nil, "admin", "")
+	month := time.Now().UTC().Format("2006-01")
+	code, before := env.json(http.MethodGet, "/stats?month="+month, admin, nil)
+	if code != http.StatusOK {
+		t.Fatalf("stats before status %d: %+v", code, before)
+	}
+	beforeKPI := before["kpis"].(map[string]any)
+	s := NewServer(env.cfg, env.pool)
+	raw := json.RawMessage(`{"visualizationId":"` + vizID.String() + `","data":{"labels":["A"],"series":[{"name":"S","values":[1]}]}}`)
+	if text, isErr := s.saveUpdaterData(ctx, uid, raw); isErr {
+		t.Fatalf("saveUpdaterData: %s", text)
+	}
+	var kind, status string
+	var jobRef *uuid.UUID
+	if err := env.pool.QueryRow(ctx, `SELECT kind, status, job_run_id FROM dashboard_refresh_runs WHERE visualization_id=$1`, vizID).Scan(&kind, &status, &jobRef); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "dashboard_refresh" || status != "ok" || jobRef == nil || *jobRef != jobID {
+		t.Fatalf("refresh run: kind=%q status=%q job=%v, want dashboard_refresh ok %s", kind, status, jobRef, jobID)
+	}
+	code, stats := env.json(http.MethodGet, "/stats?month="+month, admin, nil)
+	if code != http.StatusOK {
+		t.Fatalf("stats status %d: %+v", code, stats)
+	}
+	kpis := stats["kpis"].(map[string]any)
+	if kpis["dashboardRuns"].(float64)-beforeKPI["dashboardRuns"].(float64) != 1 ||
+		kpis["okRuns"].(float64)-beforeKPI["okRuns"].(float64) != 1 ||
+		kpis["chartGenerations"].(float64)-beforeKPI["chartGenerations"].(float64) != 0 {
+		t.Fatalf("stats kpis before=%+v after=%+v", beforeKPI, kpis)
+	}
+	items, _ := stats["items"].([]any)
+	found := false
+	for _, raw := range items {
+		it, _ := raw.(map[string]any)
+		if it["userId"] == uid.String() {
+			found = true
+			if it["dashboardRuns"].(float64) != 1 || it["okRuns"].(float64) != 1 || it["chartGenerations"].(float64) != 0 {
+				t.Fatalf("stats item: %+v", it)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("user %s missing from stats: %+v", uid, items)
+	}
+}

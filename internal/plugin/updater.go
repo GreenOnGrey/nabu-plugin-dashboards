@@ -538,8 +538,41 @@ func (s *Server) runRefreshJob(ctx context.Context, j refreshJob, timeout time.D
 		if refreshed, _, ok, _ := s.getVisualization(context.Background(), j.OwnerID, v.ID); ok && refreshed != nil {
 			s.refreshCards(context.Background(), j.OwnerID, refreshed)
 		}
+		if st != "ready" {
+			var recorded int
+			_ = s.pool.QueryRow(context.Background(), `SELECT count(*) FROM dashboard_refresh_runs
+				WHERE job_run_id=$1 AND visualization_id=$2`, j.ID, v.ID).Scan(&recorded)
+			if recorded == 0 {
+				s.recordRunForJob(context.Background(), j.ID, v.DashboardID, &v.ID, j.OwnerID,
+					refreshRunKind(j.Kind), 1, "failed", "refresh_failed", errText, nil, nil)
+			}
+		}
 	}
 	_ = coreRunID
+}
+
+// refreshRunKind maps a queued background refresh job to the run kind shown in
+// dashboard statistics: dashboard refreshes count as refresh runs, while
+// one-off visualization generation counts as chart generations.
+func refreshRunKind(jobKind string) string {
+	if jobKind == "dashboard" {
+		return "dashboard_refresh"
+	}
+	return "generation"
+}
+
+// activeRefreshJob returns the running updater job of a visualization, if any.
+func (s *Server) activeRefreshJob(ctx context.Context, owner, vizID uuid.UUID, dashboardID *uuid.UUID) (uuid.UUID, string, bool) {
+	var id uuid.UUID
+	var kind string
+	err := s.pool.QueryRow(ctx, `SELECT id, kind FROM dashboard_refresh_jobs
+		WHERE owner_id=$1 AND state='running'
+			AND (visualization_id=$2 OR (visualization_id IS NULL AND dashboard_id=$3))
+		ORDER BY started_at DESC NULLS LAST LIMIT 1`, owner, vizID, dashboardID).Scan(&id, &kind)
+	if err != nil {
+		return uuid.Nil, "generation", false
+	}
+	return id, refreshRunKind(kind), true
 }
 
 // nextDispatcher runs the wake-up loop of the plugin process.
@@ -578,6 +611,7 @@ func (s *Server) saveUpdaterData(ctx context.Context, uid uuid.UUID, raw json.Ra
 	if !owner {
 		return "the service agent may only update the owner's visualization", true
 	}
+	jobID, runKind, _ := s.activeRefreshJob(ctx, uid, id, v.DashboardID)
 	if err := validateData(v.DataContract, in.Data, v.ChartType); err != nil {
 		n := 1
 		if cur, ok := s.saveAttempts.Load(id.String()); ok {
@@ -586,7 +620,7 @@ func (s *Server) saveUpdaterData(ctx context.Context, uid uuid.UUID, raw json.Ra
 			}
 		}
 		s.saveAttempts.Store(id.String(), n)
-		s.recordRun(ctx, v.DashboardID, &id, uid, "generation", n, "failed", "validation_failed", err.Error(), nil, nil)
+		s.recordRunForJob(ctx, jobID, v.DashboardID, &id, uid, runKind, n, "failed", "validation_failed", err.Error(), nil, nil)
 		if n >= 3 {
 			_, _ = s.pool.Exec(ctx, `UPDATE visualizations SET data_status=CASE WHEN data IS NULL THEN 'error' ELSE 'stale' END,
 				last_error=$2, updated_at=now() WHERE id=$1`, id, err.Error())
@@ -600,7 +634,7 @@ func (s *Server) saveUpdaterData(ctx context.Context, uid uuid.UUID, raw json.Ra
 		return "could not store data", true
 	}
 	s.saveAttempts.Delete(id.String())
-	s.recordRun(ctx, v.DashboardID, &id, uid, "generation", 1, "ok", "", "", nil, nil)
+	s.recordRunForJob(ctx, jobID, v.DashboardID, &id, uid, runKind, 1, "ok", "", "", nil, nil)
 	if refreshed, _, ok, _ := s.getVisualization(ctx, uid, id); ok && refreshed != nil {
 		s.refreshCards(ctx, uid, refreshed)
 	}
