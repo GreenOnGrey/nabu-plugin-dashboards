@@ -30,20 +30,24 @@ type chatReply struct {
 	} `json:"usage"`
 }
 
-func (s *Server) modelChat(ctx context.Context, choice *ModelChoice, system, user string, jsonMode bool) (*chatReply, error) {
+func (s *Server) modelChat(ctx context.Context, choice *ModelChoice, userID uuid.UUID, system, user string, jsonMode bool) (*chatReply, error) {
 	if choice == nil || strings.TrimSpace(choice.ConnectionID) == "" || strings.TrimSpace(choice.Model) == "" {
 		return nil, fmt.Errorf("model is not configured")
 	}
 	if s.cfg.CoreURL == "" || s.cfg.Secret == "" {
 		return nil, fmt.Errorf("NABU_CORE_URL or PLUGIN_SECRET is not configured")
 	}
-	body, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"connectionId": choice.ConnectionID,
 		"model":        choice.Model,
 		"system":       system,
 		"user":         user,
 		"json":         jsonMode,
-	})
+	}
+	if userID != uuid.Nil {
+		payload["userId"] = userID.String()
+	}
+	body, _ := json.Marshal(payload)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
@@ -196,7 +200,7 @@ func (s *Server) generateVisualization(ctx context.Context, owner, vizID uuid.UU
 			if useAgent {
 				text, err = s.coreGenerateAgent(ctx, owner, model, system, user, "generation")
 			} else {
-				reply, err = s.modelChat(ctx, model, system, user, true)
+				reply, err = s.modelChat(ctx, model, owner, system, user, true)
 				if reply != nil {
 					text = reply.Text
 				}
