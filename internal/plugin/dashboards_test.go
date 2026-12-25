@@ -42,6 +42,45 @@ func TestExtractJSON(t *testing.T) {
 	}
 }
 
+// DSH2-45: waterfall data separates the final total from signed deltas.
+func TestWaterfallDataAndPrompt(t *testing.T) {
+	valid := map[string]any{
+		"labels":     []any{"Base", "Volume", "Costs"},
+		"series":     []any{map[string]any{"name": "Factors", "values": []any{100.0, 24.0, -18.0}}},
+		"total":      106.0,
+		"totalLabel": "Total",
+	}
+	if err := validateDatavizData("waterfall", valid); err != nil {
+		t.Fatalf("valid waterfall rejected: %v", err)
+	}
+	withoutTotal := map[string]any{
+		"labels": []any{"Base", "Volume", "Costs"},
+		"series": []any{map[string]any{"values": []any{100.0, 24.0, -18.0}}},
+	}
+	if err := validateDatavizData("waterfall", withoutTotal); err != nil {
+		t.Fatalf("waterfall without total rejected: %v", err)
+	}
+	if err := validateDatavizData("waterfall", map[string]any{
+		"labels": []any{"Base"}, "series": []any{map[string]any{"values": []any{100.0}}}, "total": "106",
+	}); err == nil {
+		t.Fatal("non-numeric waterfall total accepted")
+	}
+	if err := validateDatavizData("waterfall", map[string]any{
+		"labels": []any{"Base"}, "series": []any{map[string]any{"values": []any{100.0}}}, "totalLabel": 106.0,
+	}); err == nil {
+		t.Fatal("non-string waterfall totalLabel accepted")
+	}
+	hint := dataShapeHint("waterfall")
+	for _, want := range []string{"starting bar", "signed deltas", `"total":106`, "totalLabel"} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("waterfall shape hint missing %q: %s", want, hint)
+		}
+	}
+	if prompt := dataSystemPrompt(); !strings.Contains(prompt, "waterfall") || !strings.Contains(prompt, "top-level total") {
+		t.Fatalf("data system prompt does not describe waterfall totals: %s", prompt)
+	}
+}
+
 // DSH2-22: the daily/weekly minute is deterministic per dashboard and in 03:xx.
 func TestCronFor(t *testing.T) {
 	id := uuid.MustParse("11111111-1111-1111-1111-111111111111")

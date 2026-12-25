@@ -619,6 +619,18 @@ func validateDatavizData(chartType string, obj map[string]any) error {
 			return fmt.Errorf("series %d has %d values for %d labels", i+1, len(vals), len(labels))
 		}
 	}
+	if chartType == "waterfall" {
+		if raw, ok := obj["total"]; ok && raw != nil {
+			if _, ok := raw.(float64); !ok {
+				return fmt.Errorf("data.total must be a number")
+			}
+		}
+		if raw, ok := obj["totalLabel"]; ok && raw != nil {
+			if _, ok := raw.(string); !ok {
+				return fmt.Errorf("data.totalLabel must be a string")
+			}
+		}
+	}
 	return nil
 }
 

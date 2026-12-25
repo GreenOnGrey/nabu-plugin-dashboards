@@ -99,6 +99,7 @@ func dataSystemPrompt() string {
 		"Return ONLY a JSON value that satisfies the provided JSON Schema contract; no prose, no markdown fences. " +
 		"The data MUST be in DatavizData format: an object with labels (array of strings) and series (array of objects with name and numeric values), " +
 		"or an object with value for kpi. For candlestick use series[].candles with open/high/low/close. " +
+		"For waterfall, series[0].values is the starting absolute value followed by signed deltas; put the final absolute total in the top-level total field (and optional totalLabel), never as another value in the series. " +
 		"Never return row objects such as {data:[{name, value}]}; convert rows to labels and series. " +
 		"Respect these limits: at most 8 series, at most 2000 points per series, at most 512 KiB JSON. " +
 		"If data does not fit, aggregate or filter it. An empty valid result is allowed when the contract permits it."
@@ -116,6 +117,9 @@ func dataShapeHint(chartType string) string {
 	}
 	if chartType == "pie" {
 		return `Required data shape: {"labels":["A","B"],"series":[{"name":"Share","values":[60,40]}]}`
+	}
+	if chartType == "waterfall" {
+		return `Required data shape: {"labels":["Base","Volume","Costs"],"series":[{"name":"Factors","values":[100,24,-18]}],"total":106,"totalLabel":"Total"} — values are the starting bar followed by signed deltas; total is the final absolute value, not a delta in the series`
 	}
 	return `Required data shape: {"labels":["A","B"],"series":[{"name":"Series 1","values":[10,20]}]}`
 }
