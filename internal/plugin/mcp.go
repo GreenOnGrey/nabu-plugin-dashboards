@@ -39,7 +39,7 @@ func dashboardToolDefs() []map[string]any {
 			"shareGroupId": map[string]any{"type": "string", "description": "Group UUID or empty string to remove sharing"},
 		}, "dashboardId")},
 		{"name": "dashboard_delete", "description": "Delete a dashboard; its visualizations become standalone.", "inputSchema": mcpSchema(map[string]any{"dashboardId": map[string]any{"type": "string"}}, "dashboardId")},
-		{"name": "dashboard_visualization_create", "description": "Create a dataviz visualization (chart or KPI) with chartType, spec, JSON Schema dataContract and dataPrompt. Starts background data generation and shows the visualization as a live card in the current chat conversation. Leave dashboardId empty for a standalone visualization; create a dashboard or attach to one only when the user explicitly asks. Never create a dashboard just to show a chart. dataContract must describe DatavizData: required labels (string array) and series (array of {name?, values: number[]}; candlestick uses candles), or required value for kpi. For pie use labels plus one series values, never row objects.", "inputSchema": mcpSchema(map[string]any{
+		{"name": "dashboard_visualization_create", "description": "Create a dataviz visualization (chart or KPI) with chartType, spec, JSON Schema dataContract and dataPrompt. Starts background data generation and shows the visualization as a live card in the current chat conversation. Leave dashboardId empty for a standalone visualization; create a dashboard or attach to one only when the user explicitly asks. Never create a dashboard just to show a chart. dataContract must describe DatavizData: required labels (string array) and series (array of {name?, values: number[]}; candlestick uses candles), or required value for kpi. For pie use labels plus one series values, never row objects. For waterfall values are the starting bar followed by signed deltas; put the final absolute total in top-level total (and totalLabel) and allow it in the contract instead of adding it to labels/series.", "inputSchema": mcpSchema(map[string]any{
 			"title":        map[string]any{"type": "string"},
 			"chartType":    map[string]any{"type": "string", "enum": []string{"bar", "stacked_bar", "percent_stacked_bar", "line", "area", "stacked_area", "pie", "scatter", "kpi", "candlestick", "waterfall"}},
 			"spec":         map[string]any{"type": "object"},
@@ -47,7 +47,7 @@ func dashboardToolDefs() []map[string]any {
 			"dataPrompt":   map[string]any{"type": "string"},
 			"dashboardId":  map[string]any{"type": "string"},
 		}, "title", "chartType", "dataContract", "dataPrompt")},
-		{"name": "dashboard_visualization_update", "description": "Update visualization title, chart type, spec, contract or prompt. Changing contract or prompt regenerates data. dataContract must keep the DatavizData shape: labels and series (or value for kpi).", "inputSchema": mcpSchema(map[string]any{
+		{"name": "dashboard_visualization_update", "description": "Update visualization title, chart type, spec, contract or prompt. Changing contract or prompt regenerates data. dataContract must keep the DatavizData shape: labels and series (or value for kpi). For waterfall put the final absolute total in top-level total (and totalLabel), not in labels/series.", "inputSchema": mcpSchema(map[string]any{
 			"visualizationId": map[string]any{"type": "string"},
 			"title":           map[string]any{"type": "string"},
 			"chartType":       map[string]any{"type": "string"},
