@@ -72,6 +72,7 @@ type Server struct {
 	jobsErr      atomic.Int64
 	saveAttempts sync.Map // visualization id -> rejected save attempts in the current refresh
 	dispatcherMu sync.Mutex
+	dispatchMu   sync.Mutex
 }
 
 // NewServer builds the plugin server for the given configuration and database.
