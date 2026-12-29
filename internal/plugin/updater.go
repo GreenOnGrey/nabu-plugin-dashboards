@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -142,7 +143,32 @@ func (s *Server) storeDispatcherJobID(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+func (s *Server) patchCoreJob(ctx context.Context, id uuid.UUID, body map[string]any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch,
+		strings.TrimRight(s.cfg.CoreURL, "/")+"/internal/v1/plugins/dashboards/jobs/"+id.String(), bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("core job patch returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // ensureDispatcherJob keeps one system job in core that wakes the plugin dispatcher.
+// A stored id is checked against the core list: a missing, errored, paused or
+// cancelled job is recreated or reactivated and its id stored again.
 func (s *Server) ensureDispatcherJob(ctx context.Context) error {
 	if s.cfg.CoreURL == "" || s.cfg.Secret == "" {
 		return nil
@@ -153,31 +179,65 @@ func (s *Server) ensureDispatcherJob(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if st.DispatcherJobID != "" {
-		if _, err := uuid.Parse(st.DispatcherJobID); err == nil {
-			return nil
-		}
-	}
-	jobs, err := s.listCoreJobs(ctx, "dashboards.refresh", "active")
+	jobs, err := s.listCoreJobs(ctx, "dashboards.refresh", "")
 	if err != nil {
 		return err
 	}
+	var stored *coreJob
 	var candidates []coreJob
-	for _, j := range jobs {
-		if j.Kind == "dashboards.refresh" && (j.UserID == nil || *j.UserID == uuid.Nil) {
-			candidates = append(candidates, j)
+	for i := range jobs {
+		j := &jobs[i]
+		if j.Kind != "dashboards.refresh" || (j.UserID != nil && *j.UserID != uuid.Nil) {
+			continue
+		}
+		if j.State == "cancelled" || j.State == "done" {
+			continue
+		}
+		if st.DispatcherJobID != "" && j.ID.String() == st.DispatcherJobID {
+			stored = j
+		}
+		candidates = append(candidates, *j)
+	}
+	chosen := stored
+	if chosen == nil {
+		for i := range candidates {
+			if candidates[i].State == "active" {
+				chosen = &candidates[i]
+				break
+			}
 		}
 	}
+	if chosen == nil && len(candidates) > 0 {
+		chosen = &candidates[0]
+	}
 	var id uuid.UUID
-	if len(candidates) > 0 {
-		id = candidates[0].ID
-		for _, j := range candidates[1:] {
-			s.coreDeleteJob(ctx, j.ID)
-		}
-	} else {
+	if chosen == nil {
 		id, err = s.createDispatcherJob(ctx)
 		if err != nil {
 			return err
+		}
+	} else {
+		id = chosen.ID
+		const schedule = "* * * * *"
+		switch {
+		case chosen.State != "active":
+			if err := s.patchCoreJob(ctx, id, map[string]any{"state": "active"}); err != nil {
+				return err
+			}
+			if chosen.Schedule == nil || *chosen.Schedule != schedule {
+				if err := s.patchCoreJob(ctx, id, map[string]any{"schedule": schedule}); err != nil {
+					return err
+				}
+			}
+		case chosen.Schedule == nil || *chosen.Schedule != schedule:
+			if err := s.patchCoreJob(ctx, id, map[string]any{"schedule": schedule}); err != nil {
+				return err
+			}
+		}
+		for _, j := range candidates {
+			if j.ID != id {
+				s.coreDeleteJob(ctx, j.ID)
+			}
 		}
 	}
 	return s.storeDispatcherJobID(ctx, id)
@@ -308,8 +368,13 @@ func (s *Server) kickDispatch() {
 }
 
 // dispatchDue creates due jobs from schedules, claims up to N jobs and runs
-// them through the dashboards-updater service agent concurrently.
+// them through the dashboards-updater service agent concurrently. Only one
+// pass runs at a time: a tick, a manual refresh and the core job share it.
 func (s *Server) dispatchDue(ctx context.Context) error {
+	if !s.dispatchMu.TryLock() {
+		return nil
+	}
+	defer s.dispatchMu.Unlock()
 	st, err := s.settings(ctx)
 	if err != nil {
 		return err
@@ -583,6 +648,9 @@ func (s *Server) runDispatcherLoop(ctx context.Context) {
 	for {
 		_ = s.ensureDispatcherJob(ctx)
 		// Create the due queue rows even when the core job tick is late.
+		if err := s.dispatchDue(ctx); err != nil {
+			slog.WarnContext(ctx, "dashboards dispatch tick", "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return

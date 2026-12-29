@@ -271,8 +271,8 @@ func TestEnsureDispatcherJobSinglePersisted(t *testing.T) {
 	dupID := uuid.New()
 	var mu sync.Mutex
 	jobs := []map[string]any{
-		{"id": keepID.String(), "kind": "dashboards.refresh", "state": "active"},
-		{"id": dupID.String(), "kind": "dashboards.refresh", "state": "active"},
+		{"id": keepID.String(), "kind": "dashboards.refresh", "state": "active", "schedule": "* * * * *"},
+		{"id": dupID.String(), "kind": "dashboards.refresh", "state": "active", "schedule": "* * * * *"},
 	}
 	posts := 0
 	var deleted []uuid.UUID
@@ -290,9 +290,25 @@ func TestEnsureDispatcherJobSinglePersisted(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == base:
 			posts++
 			id := uuid.New()
-			jobs = append(jobs, map[string]any{"id": id.String(), "kind": "dashboards.refresh", "state": "active"})
+			jobs = append(jobs, map[string]any{"id": id.String(), "kind": "dashboards.refresh", "state": "active", "schedule": "* * * * *"})
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": id.String()})
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, base+"/"):
+			id, err := uuid.Parse(strings.TrimPrefix(r.URL.Path, base+"/"))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, j := range jobs {
+				if j["id"] == id.String() {
+					for k, v := range body {
+						j[k] = v
+					}
+				}
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, base+"/"):
 			id, err := uuid.Parse(strings.TrimPrefix(r.URL.Path, base+"/"))
 			if err != nil {
@@ -367,9 +383,11 @@ func TestEnsureDispatcherJobCreatesAndPersists(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == base:
 			posts++
 			id := uuid.New()
-			jobs = append(jobs, map[string]any{"id": id.String(), "kind": "dashboards.refresh", "state": "active"})
+			jobs = append(jobs, map[string]any{"id": id.String(), "kind": "dashboards.refresh", "state": "active", "schedule": "* * * * *"})
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": id.String()})
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, base+"/"):
+			_, _ = w.Write([]byte(`{"ok":true}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -682,5 +700,68 @@ func TestUpdaterRefreshRunStats(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("user %s missing from stats: %+v", uid, items)
+	}
+}
+
+// A stored dispatcher job that fell into error is reactivated in core and its
+// schedule is kept; the next tick does not patch it again (FTR.NAB.DSH-0001 R4).
+func TestEnsureDispatcherJobReactivatesError(t *testing.T) {
+	jobID := uuid.New()
+	var mu sync.Mutex
+	jobs := []map[string]any{
+		{"id": jobID.String(), "kind": "dashboards.refresh", "state": "error", "schedule": "* * * * *"},
+	}
+	patches := 0
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		const base = "/internal/v1/plugins/dashboards/jobs"
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == base:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": jobs})
+		case r.Method == http.MethodPatch && r.URL.Path == base+"/"+jobID.String():
+			patches++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for k, v := range body {
+				jobs[0][k] = v
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(core.Close)
+
+	env := testEnvWith(t, func(c *Config) { c.CoreURL = core.URL; c.Secret = "secret" })
+	ctx := context.Background()
+	if _, err := env.pool.Exec(ctx, `DELETE FROM plugin_settings WHERE key='dashboards'`); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(env.cfg, env.pool)
+	if err := srv.storeDispatcherJobID(ctx, jobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.ensureDispatcherJob(ctx); err != nil {
+		t.Fatalf("ensure dispatcher: %v", err)
+	}
+	if err := srv.ensureDispatcherJob(ctx); err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if patches != 1 || jobs[0]["state"] != "active" {
+		t.Fatalf("patches=%d job=%v", patches, jobs[0])
+	}
+}
+
+// A dispatch tick that overlaps another pass returns at once without touching
+// the database (FTR.NAB.DSH-0001 R4).
+func TestDispatchDueSingleFlight(t *testing.T) {
+	srv := NewServer(Config{}, nil)
+	srv.dispatchMu.Lock()
+	defer srv.dispatchMu.Unlock()
+	if err := srv.dispatchDue(context.Background()); err != nil {
+		t.Fatalf("overlapping dispatch: %v", err)
 	}
 }
